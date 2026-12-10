@@ -1,0 +1,192 @@
+{
+  "description": "Healthy Crossplane v2 composite resource with all composed resources Ready and Synced.",
+  "objects": [
+    {
+      "apiVersion": "platform.example.io/v1alpha1",
+      "kind": "App",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "ae85503c-daa9-4ee0-b25d-e8984a76caec",
+        "creationTimestamp": "2026-12-10T13:14:15Z",
+        "labels": {
+          "crossplane.io/composite": "demo-app",
+          "kustomize.toolkit.fluxcd.io/name": "demo",
+          "kustomize.toolkit.fluxcd.io/namespace": "flux-system",
+          "sharding.fluxcd.io/key": "demo"
+        }
+      },
+      "spec": {
+        "crossplane": {
+          "resourceRefs": [
+            {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "name": "demo-app"
+            },
+            {
+              "apiVersion": "gateway.networking.k8s.io/v1",
+              "kind": "HTTPRoute",
+              "name": "demo-app"
+            },
+            {
+              "apiVersion": "v1",
+              "kind": "ServiceAccount",
+              "name": "demo-app"
+            },
+            {
+              "apiVersion": "v1",
+              "kind": "Service",
+              "name": "demo-app"
+            }
+          ]
+        }
+      },
+      "status": {
+        "conditions": [
+          {
+            "lastTransitionTime": "2026-12-10T13:14:28Z",
+            "observedGeneration": 4,
+            "reason": "ReconcileSuccess",
+            "status": "True",
+            "type": "Synced"
+          },
+          {
+            "lastTransitionTime": "2026-12-10T13:15:54Z",
+            "observedGeneration": 4,
+            "reason": "Available",
+            "status": "True",
+            "type": "Ready"
+          },
+          {
+            "lastTransitionTime": "2026-12-10T13:14:28Z",
+            "observedGeneration": 4,
+            "reason": "WatchCircuitClosed",
+            "status": "True",
+            "type": "Responsive"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "c7cb68aa-7203-4723-ba22-35659da13b5e",
+        "creationTimestamp": "2026-12-10T13:14:25Z",
+        "labels": {
+          "app.kubernetes.io/instance": "demo-app",
+          "app.kubernetes.io/name": "demo-app",
+          "crossplane.io/composite": "demo-app"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "platform.example.io/v1alpha1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "App",
+            "name": "demo-app",
+            "uid": "ae85503c-daa9-4ee0-b25d-e8984a76caec"
+          }
+        ]
+      },
+      "status": {
+        "conditions": [
+          {
+            "lastTransitionTime": "2026-12-10T13:15:54Z",
+            "lastUpdateTime": "2026-12-10T13:15:54Z",
+            "message": "Deployment has minimum availability.",
+            "reason": "MinimumReplicasAvailable",
+            "status": "True",
+            "type": "Available"
+          },
+          {
+            "lastTransitionTime": "2026-12-10T13:14:25Z",
+            "lastUpdateTime": "2026-12-10T13:15:54Z",
+            "message": "ReplicaSet \"demo-app-644b6469b9\" has successfully progressed.",
+            "reason": "NewReplicaSetAvailable",
+            "status": "True",
+            "type": "Progressing"
+          }
+        ],
+        "replicas": 1,
+        "readyReplicas": 1,
+        "availableReplicas": 1
+      }
+    },
+    {
+      "apiVersion": "gateway.networking.k8s.io/v1",
+      "kind": "HTTPRoute",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "98bb75c5-e9d6-45e2-ae37-d9a1f2b820de",
+        "creationTimestamp": "2026-12-10T13:14:24Z",
+        "labels": {
+          "crossplane.io/composite": "demo-app"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "platform.example.io/v1alpha1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "App",
+            "name": "demo-app",
+            "uid": "ae85503c-daa9-4ee0-b25d-e8984a76caec"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "9b26452d-709a-4031-8a72-7277488a15aa",
+        "creationTimestamp": "2026-12-10T13:14:26Z",
+        "labels": {
+          "crossplane.io/composite": "demo-app"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "platform.example.io/v1alpha1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "App",
+            "name": "demo-app",
+            "uid": "ae85503c-daa9-4ee0-b25d-e8984a76caec"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "fbc4e89c-fc18-4708-b8f2-cbb8c3cc50ab",
+        "creationTimestamp": "2026-12-10T13:14:25Z",
+        "labels": {
+          "app.kubernetes.io/instance": "demo-app",
+          "app.kubernetes.io/name": "demo-app",
+          "crossplane.io/composite": "demo-app"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "platform.example.io/v1alpha1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "App",
+            "name": "demo-app",
+            "uid": "ae85503c-daa9-4ee0-b25d-e8984a76caec"
+          }
+        ]
+      }
+    }
+  ],
+  "events": []
+}

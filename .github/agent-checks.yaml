@@ -1,0 +1,24 @@
+version: 1
+tools:
+  - node
+definedBy:
+  - mise.toml
+  - package.json
+  - package-lock.json
+  - .github/workflows/ci.yaml
+steps:
+  - name: npm-install
+    run: npm ci --no-audit --no-fund
+    ci: ci
+  - name: tsc
+    run: npm run tsc
+    ci: ci
+  - name: lint
+    run: npm run lint
+    ci: ci
+  - name: test
+    run: npm run test
+    ci: ci
+  - name: storybook-build
+    run: npm run storybook-build
+    ci: ci
