@@ -3,7 +3,7 @@ import { buildTrace, nodeId } from '../trace/build';
 import { rollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject } from '../trace/types';
 import { headlampClusterReader, type ClusterReader, type HeadlampApiProxy } from './headlamp';
-import { loadSnapshot, XRD_GROUP, XRD_KIND, XRD_VERSIONS } from './loader';
+import { compositeRows, loadSnapshot, XRD_GROUP, XRD_KIND, XRD_VERSIONS } from './loader';
 
 /** The reader key of the definitions list under one version of `XRD_GROUP`. */
 function definitions(version: string): string {
@@ -280,5 +280,137 @@ describe('loadSnapshot', () => {
 
     expect(snapshot.events).toEqual([]);
     expect(snapshot.notices).toEqual(['Could not list events: forbidden']);
+  });
+});
+
+/** A composite whose own object is healthy, referencing resources the list loader does not fetch. */
+const SETTLED: K8sObject = {
+  apiVersion: 'giant.example.net/v1',
+  kind: 'Giant',
+  metadata: { name: 'settled', namespace: 'demo', uid: 'settled-uid' },
+  spec: {
+    crossplane: {
+      resourceRefs: [
+        { apiVersion: 'v1', kind: 'ConfigMap', name: 'settled' },
+        { apiVersion: 'apps/v1', kind: 'Deployment', name: 'settled' },
+      ],
+    },
+  },
+  status: {
+    conditions: [
+      { type: 'Synced', status: 'True', reason: 'ReconcileSuccess', message: 'Reconciliation succeeded' },
+      { type: 'Ready', status: 'True', reason: 'Available', message: 'Resource is ready' },
+    ],
+  },
+};
+
+/** A composite whose own object is failing, for a reason its conditions name. */
+const BROKEN: K8sObject = {
+  apiVersion: 'giant.example.net/v1',
+  kind: 'Giant',
+  metadata: { name: 'broken', namespace: 'demo', uid: 'broken-uid' },
+  spec: {
+    crossplane: {
+      resourceRefs: [{ apiVersion: 'apps/v1', kind: 'Deployment', name: 'broken' }],
+    },
+  },
+  status: {
+    conditions: [
+      { type: 'Synced', status: 'False', reason: 'ComposeError', message: 'cannot compose resources' },
+      { type: 'Ready', status: 'False', reason: 'Creating', message: 'Waiting for the composed resources' },
+    ],
+  },
+};
+
+/** A composite whose first reconcile has not finished: `Ready` is still `Unknown`. */
+const FRESH: K8sObject = {
+  apiVersion: 'giant.example.net/v1',
+  kind: 'Giant',
+  metadata: { name: 'fresh', namespace: 'demo', uid: 'fresh-uid' },
+  spec: { crossplane: { resourceRefs: [{ apiVersion: 'v1', kind: 'Service', name: 'fresh' }] } },
+  status: { conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Creating', message: 'Waiting for the first reconcile' }] },
+};
+
+/** The Deployment `BROKEN` references, when it was fetched and is failing itself. */
+const BROKEN_DEPLOYMENT: K8sObject = {
+  apiVersion: 'apps/v1',
+  kind: 'Deployment',
+  metadata: { name: 'broken', namespace: 'demo', ownerReferences: [{ apiVersion: 'giant.example.net/v1', kind: 'Giant', name: 'broken', uid: 'broken-uid' }] },
+  status: { conditions: [{ type: 'Available', status: 'False', reason: 'MinimumReplicasUnavailable', message: 'Deployment does not have minimum availability.' }] },
+};
+
+/** Lists the three composites, and nothing of the kinds they reference and of the events. */
+function listReader(deployments: K8sObject[] = []): ClusterReader {
+  return fakeReader({
+    [XRD_V1]: [xrd('giant.example.net', 'Giant', 'giants')],
+    'giant.example.net/v1/Giant': [SETTLED, BROKEN, FRESH],
+    'apps/v1/Deployment': deployments,
+  });
+}
+
+describe('compositeRows', () => {
+  it('gives a healthy composite the status ready, although the resources it references were not fetched', async () => {
+    const snapshot = await loadSnapshot(listReader());
+
+    const rows = compositeRows(snapshot);
+
+    expect(rows.map((row) => [row.name, row.status])).toEqual([
+      ['settled', 'ready'],
+      ['broken', 'failing'],
+      ['fresh', 'unknown'],
+    ]);
+    expect(rows[0]).toEqual({
+      id: nodeId('giant.example.net/v1', 'Giant', 'demo', 'settled'),
+      apiVersion: 'giant.example.net/v1',
+      kind: 'Giant',
+      namespace: 'demo',
+      name: 'settled',
+      status: 'ready',
+      ready: 'True',
+      synced: 'True',
+      failingLeaf: null,
+    });
+    // The same snapshot still traces the composite down to its references, for the trace page and the map.
+    const trace = rollup(buildTrace(SETTLED, snapshot.objects, snapshot.events, snapshot.unreadableIds));
+    expect(trace.status).toBe('missing');
+    expect(trace.root.children.map((child) => child.presence)).toEqual(['missing', 'missing']);
+  });
+
+  it('gives a failing composite the reason and message of its own failing condition', async () => {
+    const snapshot = await loadSnapshot(listReader());
+
+    const [row] = compositeRows(snapshot).filter((candidate) => candidate.name === 'broken');
+
+    expect(row).toMatchObject({
+      status: 'failing',
+      ready: 'False',
+      synced: 'False',
+      reason: 'Creating',
+      message: 'Waiting for the composed resources',
+    });
+    expect(row.failingLeaf).toMatchObject({ kind: 'Giant', name: 'broken', status: 'failing' });
+  });
+
+  it('keeps to the composite’s own condition when a composed resource it references was fetched and is failing', async () => {
+    const snapshot = await loadSnapshot(listReader([BROKEN_DEPLOYMENT]));
+
+    const [row] = compositeRows(snapshot).filter((candidate) => candidate.name === 'broken');
+
+    expect(row.status).toBe('failing');
+    expect(row.reason).toBe('Creating');
+    expect(row.failingLeaf?.kind).toBe('Giant');
+  });
+
+  it('does not mutate the snapshot', async () => {
+    const snapshot = await loadSnapshot(listReader([BROKEN_DEPLOYMENT]));
+    const before = JSON.stringify({ ...snapshot, unreadableIds: [...snapshot.unreadableIds] });
+
+    compositeRows(snapshot);
+
+    expect(JSON.stringify({ ...snapshot, unreadableIds: [...snapshot.unreadableIds] })).toBe(before);
+  });
+
+  it('gives no row while there is no snapshot', () => {
+    expect(compositeRows(null)).toEqual([]);
   });
 });
