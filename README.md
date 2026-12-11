@@ -103,6 +103,11 @@ You need Node.js 24 or later, npm, and a Headlamp that loads plugins.
 
 3. Start Headlamp with the folder in place and connect it to a cluster that runs Crossplane v2.
 
+   The bundle registers itself while Headlamp loads it. Headlamp v0.45 and later evaluate
+   `dist/main.js` as a plain browser script, so the sidebar entry, the pages and the map source are
+   registered as soon as the script runs. A loader that exports the plugin to `module.exports` and
+   calls its `initialize` gets the same registrations, and nothing is registered twice.
+
 Open Headlamp and select **Crossplane** in the sidebar. The plugin registers two pages:
 
 - `/crossplane`, the composite resource list;
@@ -135,7 +140,10 @@ cluster.
 
 `npm run build` uses `vite.plugin.config.ts`, a config separate from the one Vitest and Storybook
 load. The bundle takes React from Headlamp's own plugin library and includes nothing else from this
-repository.
+repository. When it is evaluated as a plain browser script, with Headlamp's plugin library as the
+global `pluginLib` and no CommonJS `module`, it calls `initialize()` itself; under a CommonJS loader
+it exports the plugin to `module.exports` instead. `src/index.bundle.test.ts` builds the bundle and
+exercises both.
 
 ### Fixtures
 
