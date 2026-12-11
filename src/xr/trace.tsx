@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { isFailingStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
+import { isFailingStatus, type NodeStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
 import type { K8sEvent } from '../trace/types';
+import { StatusBadge } from '../ui/StatusBadge';
+import { baseStyle, cardShadow, fontSans, hairline, ink, monoStyle, outerCardStyle, radius, statusColors, surface } from '../ui/theme';
 import {
   clusterPath,
   describeError,
@@ -11,7 +13,7 @@ import {
   type HeadlampPluginLib,
   type HeadlampRouter,
 } from './headlamp';
-import { StatusChip } from './list';
+import { ConditionChip, MonoBadge, ViewStyles } from './list';
 import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './trace-loader';
 
 /**
@@ -26,7 +28,7 @@ import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './tr
 export interface TraceViewProps {
   /** The rolled-up trace of one composite resource. */
   trace: TraceRollup;
-  /** What could not be loaded, shown between the banner and the tree. */
+  /** What could not be loaded, shown between the callout and the tree. */
   notices?: readonly string[];
   /** Called when the user asks to go back to the composite resource list. */
   onBack?: () => void;
@@ -53,40 +55,56 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
 
   return (
     <div style={styles.view}>
+      <ViewStyles />
       <header style={styles.header}>
-        <div>
-          <h2 style={styles.title}>
-            {root.kind}/{root.name}
-          </h2>
-          <p style={styles.subtitle}>
-            {root.apiVersion} · namespace {root.namespace}
-          </p>
-        </div>
         {onBack && (
-          <button type="button" style={styles.back} onClick={onBack}>
-            Back to composite resources
+          <button type="button" className="xpt-button" aria-label="Back to composite resources" style={styles.back} onClick={onBack}>
+            <Chevron direction="left" />
+            Composite Resources
           </button>
         )}
+        <div style={styles.headingRow}>
+          <div>
+            <h2 style={styles.title}>
+              {root.kind}/{root.name}
+            </h2>
+            <p style={styles.subtitle}>
+              <span style={styles.apiVersion}>
+                {root.apiVersion} · namespace {root.namespace}
+              </span>
+            </p>
+          </div>
+          <StatusBadge status={trace.status} />
+        </div>
       </header>
 
       {failingLeaf ? (
-        <section role="alert" aria-label="Failing leaf" style={{ ...styles.banner, ...styles.failingBanner }}>
-          <p style={styles.bannerTitle}>
+        <section role="alert" aria-label="Failing leaf" style={calloutStyle(failingLeaf.status)}>
+          <div style={styles.calloutHead}>
+            <StatusBadge status={failingLeaf.status} />
+            <span style={styles.calloutLabel}>Root cause</span>
+          </div>
+          <p style={styles.calloutText}>
             <strong>Not Ready.</strong> The deepest resource that is not ready is{' '}
             <strong>
               {failingLeaf.kind}/{failingLeaf.name}
             </strong>{' '}
             in namespace <strong>{failingLeaf.namespace === '' ? '(cluster-scoped)' : failingLeaf.namespace}</strong>.
           </p>
-          <p style={styles.bannerDetail}>
-            <StatusChip status={failingLeaf.status} />
-            {failingLeaf.reason && <span style={styles.reason}>{failingLeaf.reason}</span>}
-            {failingLeaf.message && <span> {failingLeaf.message}</span>}
-          </p>
+          {(failingLeaf.reason !== undefined || failingLeaf.message !== undefined) && (
+            <code style={styles.codeBox}>
+              {failingLeaf.reason}
+              {failingLeaf.reason !== undefined && failingLeaf.message !== undefined ? ': ' : ''}
+              {failingLeaf.message}
+            </code>
+          )}
         </section>
       ) : (
-        <section role="status" aria-label="Composite resource status" style={{ ...styles.banner, ...styles.readyBanner }}>
-          <p style={styles.bannerTitle}>
+        <section role="status" aria-label="Composite resource status" style={calloutStyle('ready')}>
+          <div style={styles.calloutHead}>
+            <StatusBadge status="ready" />
+          </div>
+          <p style={styles.calloutText}>
             <strong>Ready.</strong> The composite resource {root.kind}/{root.name} and every resource below it are ready.
           </p>
         </section>
@@ -103,7 +121,16 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
       )}
 
       <ul style={styles.tree} aria-label={`Trace of ${root.kind} ${root.name}`}>
-        <TraceNodeItem node={root} defaultOpen failingPath={failingPath} failingLeafId={failingLeaf?.nodeId ?? null} toggled={toggled} onToggle={setToggled} />
+        <TraceNodeItem
+          node={root}
+          root
+          defaultOpen
+          failingPath={failingPath}
+          failingLeafId={failingLeaf?.nodeId ?? null}
+          guide={failingLeaf ? GUIDE_HIGHLIGHT[failingLeaf.status] : null}
+          toggled={toggled}
+          onToggle={setToggled}
+        />
       </ul>
     </div>
   );
@@ -111,83 +138,103 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
 
 interface TraceNodeItemProps {
   node: RolledUpNode;
+  /** Whether the node is the composite resource itself, which has no guide line above it. */
+  root?: boolean;
   /** Whether the node is open until the user toggles it: the root and every node on the failing path are. */
   defaultOpen: boolean;
   failingPath: ReadonlySet<string>;
   failingLeafId: string | null;
+  /** The colour of the guide lines along the failing path; null when the trace has no failing leaf. */
+  guide: string | null;
   toggled: Readonly<Record<string, boolean>>;
   onToggle: (update: (previous: Readonly<Record<string, boolean>>) => Readonly<Record<string, boolean>>) => void;
 }
 
-/** One node of the tree: its line, why it is not ready, its Warning events and, when open, its children. */
-function TraceNodeItem({ node, defaultOpen, failingPath, failingLeafId, toggled, onToggle }: TraceNodeItemProps) {
+/** One node of the tree: its card, why it is not ready, its Warning events and, when open, its children. */
+function TraceNodeItem({ node, root = false, defaultOpen, failingPath, failingLeafId, guide, toggled, onToggle }: TraceNodeItemProps) {
   const isLeaf = node.children.length === 0;
   const expanded = toggled[node.id] ?? defaultOpen;
   const warnings = node.events.filter((event) => event.type === 'Warning');
   const isFailingLeaf = node.id === failingLeafId;
+  const onFailingPath = failingPath.has(node.id);
+  const connector: CSSProperties = { ...styles.connector, background: onFailingPath && guide ? guide : GUIDE };
+  const children: CSSProperties = { ...styles.children, borderLeftColor: onFailingPath && guide ? guide : GUIDE };
+  // The node's own reason and message are shown by the Warning event callout when an event carries the same text.
+  const shownByEvent = warnings.some(
+    (event) => (event.reason ?? 'Warning') === node.reason && (event.message ?? event.reason) === node.message
+  );
+  const detail =
+    isFailingStatus(node.ownStatus) && !shownByEvent && (node.reason !== undefined || node.message !== undefined)
+      ? `${node.reason ?? ''}${node.reason !== undefined && node.message !== undefined ? ': ' : ''}${node.message ?? ''}`
+      : null;
 
   return (
     <li style={styles.item} data-node-id={node.id} data-status={node.status}>
-      <div style={{ ...styles.row, ...(isFailingLeaf ? styles.failingRow : undefined) }}>
-        {isLeaf ? (
-          <span style={styles.toggleSpacer} aria-hidden="true" />
-        ) : (
-          <button
-            type="button"
-            style={styles.toggle}
-            aria-expanded={expanded}
-            aria-label={`${expanded ? 'Collapse' : 'Expand'} ${node.kind} ${node.name}`}
-            onClick={() => onToggle((previous) => ({ ...previous, [node.id]: !(previous[node.id] ?? defaultOpen) }))}
-          >
-            {expanded ? '▾' : '▸'}
-          </button>
+      {!root && <span aria-hidden="true" style={connector} />}
+      <div style={styles.itemBody}>
+        <div className="xpt-node-card" style={{ ...styles.nodeCard, ...(isFailingLeaf ? rootCauseCard(node.status) : undefined) }}>
+          <div style={styles.nodeRow}>
+            {isLeaf ? (
+              <span style={styles.toggleSpacer} aria-hidden="true" />
+            ) : (
+              <button
+                type="button"
+                className="xpt-button"
+                style={styles.toggle}
+                aria-expanded={expanded}
+                aria-label={`${expanded ? 'Collapse' : 'Expand'} ${node.kind} ${node.name}`}
+                onClick={() => onToggle((previous) => ({ ...previous, [node.id]: !(previous[node.id] ?? defaultOpen) }))}
+              >
+                <Chevron direction={expanded ? 'down' : 'right'} />
+              </button>
+            )}
+            <strong style={styles.name}>
+              {node.kind}/{node.name}
+            </strong>
+            {node.namespace !== '' && <MonoBadge muted>namespace {node.namespace}</MonoBadge>}
+            <StatusBadge status={node.status} />
+            {node.status !== node.ownStatus && (
+              <span
+                style={styles.own}
+                title="The status of this resource's own object; the badge is rolled up from its children"
+              >
+                own: {node.ownStatus}
+              </span>
+            )}
+            <ConditionChip name="Ready" status={node.ready} />
+            <ConditionChip name="Synced" status={node.synced} />
+            {isFailingLeaf && (
+              <span style={{ ...styles.rootCause, background: statusColors[node.status].accent }}>
+                Root cause
+              </span>
+            )}
+          </div>
+          {detail !== null && <code style={styles.codeBox}>{detail}</code>}
+          {warnings.length > 0 && (
+            <ul style={styles.events} aria-label={`Warning events of ${node.kind} ${node.name}`}>
+              {warnings.map((event, index) => (
+                <WarningEvent key={`${event.metadata.name ?? 'event'}-${index}`} event={event} />
+              ))}
+            </ul>
+          )}
+        </div>
+        {expanded && node.children.length > 0 && (
+          <ul style={children}>
+            {node.children.map((child) => (
+              <TraceNodeItem
+                key={child.id}
+                node={child}
+                defaultOpen={failingPath.has(child.id)}
+                failingPath={failingPath}
+                failingLeafId={failingLeafId}
+                guide={guide}
+                toggled={toggled}
+                onToggle={onToggle}
+              />
+            ))}
+          </ul>
         )}
-        <strong style={styles.name}>
-          {node.kind}/{node.name}
-        </strong>
-        {node.namespace !== '' && <span style={styles.namespace}>namespace {node.namespace}</span>}
-        <StatusChip status={node.status} />
-        {node.status !== node.ownStatus && (
-          <span
-            style={styles.own}
-            title="The status of this resource's own object; the badge is rolled up from its children"
-          >
-            own: {node.ownStatus}
-          </span>
-        )}
-        <span style={styles.condition}>Ready: {node.ready ?? '—'}</span>
-        <span style={styles.condition}>Synced: {node.synced ?? '—'}</span>
-        {isFailingLeaf && <span style={styles.leafTag}>deepest failure</span>}
       </div>
-      {isFailingStatus(node.ownStatus) && (node.reason !== undefined || node.message !== undefined) && (
-        <p style={styles.detail}>
-          {node.reason && <strong>{node.reason}</strong>}
-          {node.reason && node.message ? ': ' : ''}
-          {node.message}
-        </p>
-      )}
-      {warnings.length > 0 && (
-        <ul style={styles.events} aria-label={`Warning events of ${node.kind} ${node.name}`}>
-          {warnings.map((event, index) => (
-            <WarningEvent key={`${event.metadata.name ?? 'event'}-${index}`} event={event} />
-          ))}
-        </ul>
-      )}
-      {expanded && node.children.length > 0 && (
-        <ul style={styles.children}>
-          {node.children.map((child) => (
-            <TraceNodeItem
-              key={child.id}
-              node={child}
-              defaultOpen={failingPath.has(child.id)}
-              failingPath={failingPath}
-              failingLeafId={failingLeafId}
-              toggled={toggled}
-              onToggle={onToggle}
-            />
-          ))}
-        </ul>
-      )}
     </li>
   );
 }
@@ -196,12 +243,64 @@ function WarningEvent({ event }: { event: K8sEvent }) {
   return (
     <li style={styles.event}>
       <strong>Warning</strong>
-      {event.reason && <span> {event.reason}</span>}
+      {event.reason && <span style={styles.eventReason}> {event.reason}</span>}
       {event.message && <span>: {event.message}</span>}
       {event.count !== undefined && event.count > 1 && <span style={styles.count}> ×{event.count}</span>}
     </li>
   );
 }
+
+/** A chevron drawn in SVG with a 1.5px `currentColor` stroke: left for the back button, right or down for a toggle. */
+function Chevron({ direction }: { direction: 'left' | 'right' | 'down' }) {
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      style={{ display: 'inline-block', flexShrink: 0, transform: direction === 'down' ? 'rotate(90deg)' : direction === 'left' ? 'rotate(180deg)' : undefined }}
+    >
+      <path d="m9 6 6 6-6 6" />
+    </svg>
+  );
+}
+
+/** The callout at the top of the page: a white card with a 4px accent bar in the colour of the status it explains. */
+function calloutStyle(status: NodeStatus): CSSProperties {
+  return { ...styles.callout, borderLeftColor: statusColors[status].accent };
+}
+
+/** The tree card of the deepest failing leaf: a semantic border on a tint light enough for its badges to keep their own. */
+function rootCauseCard(status: NodeStatus): CSSProperties {
+  return { borderColor: statusColors[status].border, background: ROOT_CAUSE_TINT[status] };
+}
+
+/** The tree guide line between two nodes. */
+const GUIDE = '#cbd5e1';
+
+/** The guide line along the failing path, in a rose, amber or violet lighter than the accent bar of the callout. */
+const GUIDE_HIGHLIGHT: Record<NodeStatus, string> = {
+  failing: '#fb7185',
+  missing: '#fbbf24',
+  'not-readable': '#a78bfa',
+  unknown: '#94a3b8',
+  ready: '#86efac',
+};
+
+/** The background of the root-cause card: softer than the `bg` of its status, which its badge uses. */
+const ROOT_CAUSE_TINT: Record<NodeStatus, string> = {
+  failing: '#fff7f7',
+  missing: '#fffcf5',
+  'not-readable': '#faf8ff',
+  unknown: '#fafafa',
+  ready: '#f7fffa',
+};
 
 /** The live trace page: reads the route, loads the trace through Headlamp and renders `TraceView`. */
 export function TracePage({ lib, match }: TracePageProps) {
@@ -214,7 +313,7 @@ export function TracePage({ lib, match }: TracePageProps) {
 
   if (!target) {
     return (
-      <p role="status" style={styles.view}>
+      <p role="status" style={styles.message}>
         Crossplane Trace: open a composite resource in the list to see its trace.
       </p>
     );
@@ -259,7 +358,7 @@ function LoadingTracePage({ reader, target, lib }: LoadingTracePageProps) {
 
   if (!loaded) {
     return (
-      <p role="status" style={styles.view}>
+      <p role="status" style={styles.message}>
         Loading the trace of {target.kind} {target.name}…
       </p>
     );
@@ -280,7 +379,7 @@ export function TraceResult({ loaded, lib }: { loaded: LoadedTrace; lib?: Headla
   const { target } = loaded;
   const apiVersion = target.group === '' ? target.version : `${target.group}/${target.version}`;
   return (
-    <p role="alert" style={styles.view}>
+    <p role="alert" style={{ ...styles.message, color: statusColors.failing.text }}>
       {loaded.state === 'not-found'
         ? `${target.kind} ${target.name} was not found in namespace ${target.namespace} (${apiVersion}).`
         : loaded.message}
@@ -294,34 +393,104 @@ function NavigatingTraceView({ trace, notices, lib }: { trace: TraceRollup; noti
   return <TraceView trace={trace} notices={notices} onBack={() => history.push(clusterPath(lib, LIST_PATH))} />;
 }
 
+/** Where a node card's toggle sits from the left of the card, in CSS pixels: its 1px border, 8px of padding and half of its 22px width. */
+const TOGGLE_CENTRE = 20;
+
 const styles: Record<string, CSSProperties> = {
-  view: { color: 'inherit', fontSize: 14, padding: 12, maxWidth: 1100 },
-  header: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 8 },
-  title: { margin: 0, fontSize: 20 },
-  subtitle: { margin: '2px 0 0', opacity: 0.8 },
-  back: { padding: '4px 10px', borderRadius: 4, cursor: 'pointer', fontSize: 13, color: 'inherit', background: 'none', border: '1px solid rgba(128, 128, 128, 0.6)' },
-  banner: { border: '1px solid', borderLeftWidth: 6, borderRadius: 4, padding: '8px 12px', margin: '8px 0' },
-  failingBanner: { borderColor: '#c62828', background: 'rgba(198, 40, 40, 0.12)' },
-  readyBanner: { borderColor: '#2e7d32', background: 'rgba(46, 125, 50, 0.12)' },
-  bannerTitle: { margin: 0 },
-  bannerDetail: { margin: '6px 0 0', overflowWrap: 'anywhere' },
-  reason: { fontWeight: 600, marginLeft: 8 },
-  notices: { border: '1px solid #b26a00', borderRadius: 4, padding: '4px 12px', marginBottom: 8 },
+  view: { ...baseStyle, ...outerCardStyle, padding: 20, fontSize: 14, maxWidth: 1100 },
+  // A message of the page that stands alone, outside the view's card.
+  message: { ...baseStyle, padding: 12 },
+  header: { margin: '0 0 16px' },
+  back: {
+    fontFamily: fontSans,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: '4px 10px 4px 6px',
+    borderRadius: radius.pill,
+    border: `1px solid ${hairline}`,
+    background: surface,
+    color: ink.muted,
+    fontSize: 13,
+    fontWeight: 600,
+    lineHeight: '18px',
+    cursor: 'pointer',
+    marginBottom: 12,
+  },
+  headingRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px 16px' },
+  title: { margin: 0, fontSize: 22, fontWeight: 650, lineHeight: 1.25, letterSpacing: '-0.02em', textWrap: 'balance' },
+  subtitle: { margin: '4px 0 0' },
+  apiVersion: { ...monoStyle, fontSize: 12, color: ink.muted },
+  callout: {
+    background: surface,
+    border: `1px solid ${hairline}`,
+    borderLeftWidth: 4,
+    borderRadius: radius.outer,
+    padding: '12px 16px',
+    marginBottom: 12,
+  },
+  calloutHead: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px', marginBottom: 6 },
+  // The tracked label that names the callout, next to its badge.
+  calloutLabel: { color: ink.muted, fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase' },
+  calloutText: { margin: 0 },
+  codeBox: {
+    ...monoStyle,
+    display: 'block',
+    margin: '8px 0 0',
+    padding: '6px 10px',
+    border: `1px solid ${hairline}`,
+    borderRadius: 6,
+    background: '#f8fafc',
+    fontSize: 12,
+    lineHeight: '18px',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  notices: { border: `1px solid ${statusColors.missing.border}`, borderRadius: radius.inner, background: statusColors.missing.bg, color: statusColors.missing.text, padding: '4px 12px', marginBottom: 12 },
   notice: { margin: '4px 0' },
   tree: { listStyle: 'none', margin: 0, padding: 0 },
-  item: { margin: 0, padding: 0 },
-  children: { listStyle: 'none', margin: 0, padding: '0 0 0 22px', borderLeft: '1px solid rgba(128, 128, 128, 0.4)' },
-  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px 10px', padding: '4px 6px', borderRadius: 4 },
-  failingRow: { outline: '2px solid #c62828' },
-  toggle: { display: 'inline-block', width: 20, padding: 0, border: 'none', background: 'none', color: 'inherit', font: 'inherit', fontSize: 14, cursor: 'pointer', textAlign: 'center' },
-  toggleSpacer: { display: 'inline-block', width: 20 },
-  name: { whiteSpace: 'nowrap' },
-  namespace: { opacity: 0.8 },
-  own: { opacity: 0.8, fontSize: 12 },
-  condition: { fontSize: 12, opacity: 0.85, whiteSpace: 'nowrap' },
-  leafTag: { fontSize: 12, fontWeight: 600, color: '#c62828' },
-  detail: { margin: '0 0 0 30px', overflowWrap: 'anywhere' },
-  events: { margin: '2px 0 4px 30px', padding: 0, listStyle: 'disc inside', overflowWrap: 'anywhere' },
+  // Each item is a connector followed by the node's card and, below it, its children.
+  item: { display: 'flex', margin: 0, padding: 0 },
+  // Meets the centre of the card's first line: its 1px border, 10px of padding and half of a 20px line.
+  connector: { width: 12, height: 1, marginTop: 21, flexShrink: 0 },
+  itemBody: { flex: 1, minWidth: 0 },
+  nodeCard: { background: surface, border: `1px solid ${hairline}`, borderRadius: radius.inner, boxShadow: cardShadow },
+  nodeRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px', padding: '10px 12px 10px 8px', minHeight: 40, boxSizing: 'border-box' },
+  toggle: {
+    fontFamily: fontSans,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 22,
+    height: 22,
+    padding: 0,
+    borderRadius: 6,
+    border: `1px solid ${hairline}`,
+    background: surface,
+    color: ink.muted,
+    cursor: 'pointer',
+  },
+  toggleSpacer: { display: 'inline-block', width: 22, flexShrink: 0 },
+  name: { ...monoStyle, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' },
+  own: { ...monoStyle, fontSize: 12, color: ink.muted, whiteSpace: 'nowrap' },
+  // A solid pill, so it reads on the tint of the root-cause card.
+  rootCause: { display: 'inline-block', padding: '1px 8px', borderRadius: radius.pill, color: surface, fontSize: 11, fontWeight: 600, lineHeight: '16px', letterSpacing: '0.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' },
+  // The children's list drops its guide from the centre of the parent's toggle: 1px border, 8px padding, 11px.
+  children: { listStyle: 'none', margin: `8px 0 0 ${TOGGLE_CENTRE - 1}px`, padding: 0, borderLeft: `1px solid ${GUIDE}` },
+  events: {
+    margin: '0 12px 10px 40px',
+    padding: '6px 10px',
+    listStyle: 'none',
+    border: `1px solid ${statusColors.missing.border}`,
+    borderRadius: 6,
+    background: statusColors.missing.bg,
+    color: statusColors.missing.text,
+    fontSize: 12,
+    lineHeight: '18px',
+    overflowWrap: 'anywhere',
+  },
   event: { margin: 0 },
-  count: { opacity: 0.7 },
+  eventReason: { ...monoStyle, fontWeight: 600 },
+  count: { opacity: 0.8 },
 };
+

@@ -73,6 +73,24 @@ describe('CompositeResourceListView', () => {
     expect(textOf(renderToStaticMarkup(<CompositeResourceListView rows={[]} />))).toContain('No composite resources found.');
   });
 
+  it('shows the heading and counts the rows by status', () => {
+    const markup = renderToStaticMarkup(<CompositeResourceListView rows={fixtureRows()} />);
+    const text = textOf(markup);
+    const summary = /<div[^>]*role="group"[^>]*>(.*?)<\/div>/s.exec(markup)?.[1] ?? '';
+
+    expect(text).toContain('Crossplane Composite Resources');
+    expect(text).toContain('Discovered dynamically across Crossplane v2 XRDs');
+    // One chip per status of the three rows, each counting with tabular digits.
+    expect(textOf(summary).split('\n').map((line) => line.trim()).filter((line) => line !== '')).toEqual(['Total', '3', '1 Failing', '1 Missing', '1 Ready']);
+    expect(summary).toContain('data-status="failing"');
+  });
+
+  it('uses the shared status badge for the status of a row', () => {
+    const markup = renderToStaticMarkup(<CompositeResourceListView rows={[fixtureRow('missing-ref')]} />);
+    expect(markup).toContain('data-status="missing"');
+    expect(markup).toContain('font-variant-numeric:tabular-nums');
+  });
+
   it('makes rows activatable when a selection handler is given', () => {
     const rows = fixtureRows();
     const markup = renderToStaticMarkup(<CompositeResourceListView rows={rows} onSelect={() => {}} />);
