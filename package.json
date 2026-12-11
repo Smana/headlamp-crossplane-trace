@@ -1,0 +1,37 @@
+{
+  "name": "headlamp-crossplane-trace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Headlamp plugin that traces Crossplane v2 composite resources down to the resource that is not Ready.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "tsc": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run",
+    "storybook": "storybook dev -p 6006",
+    "storybook-build": "storybook build -o storybook-static"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@storybook/react-vite": "^11.0.4",
+    "@types/node": "^24",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "storybook": "^11.0.4",
+    "typescript": "~5.9.0",
+    "typescript-eslint": "^8.75.0",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}
