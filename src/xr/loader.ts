@@ -26,17 +26,48 @@ export interface ClusterSnapshot {
   notices: string[];
 }
 
-/** The definition kind the composite kinds are discovered from. */
-export const XRD = { group: 'apiextensions.k8s.io', version: 'v1', kind: 'CompositeResourceDefinition' } as const;
+/**
+ * The API group Crossplane serves `CompositeResourceDefinition`s under. It is
+ * not the Kubernetes group `apiextensions.k8s.io`: that one serves
+ * `CustomResourceDefinition`s and knows no such kind.
+ */
+export const XRD_GROUP = 'apiextensions.crossplane.io';
+
+/** The kind the composite kinds are discovered from. */
+export const XRD_KIND = 'CompositeResourceDefinition';
+
+/**
+ * The versions of `XRD_GROUP` to list the definitions from, in the order they
+ * are tried: `v1`, which every Crossplane installation serves, and then `v2`,
+ * for an installation that no longer serves `v1`.
+ */
+export const XRD_VERSIONS = ['v1', 'v2'] as const;
+
+/**
+ * Lists the `CompositeResourceDefinition`s from the first version of
+ * `XRD_GROUP` that serves them. Only when a version cannot be listed is the
+ * next one tried, so nothing is requested twice; when none can be listed, the
+ * result holds one notice per version, in the order they were tried.
+ */
+async function listDefinitions(reader: ClusterReader): Promise<{ xrds: K8sObject[] } | { notices: string[] }> {
+  const notices: string[] = [];
+  for (const version of XRD_VERSIONS) {
+    try {
+      return { xrds: await reader.list(XRD_GROUP, version, XRD_KIND) };
+    } catch (error) {
+      notices.push(`Could not list ${XRD_KIND}s (${XRD_GROUP}/${version}): ${describeError(error)}`);
+    }
+  }
+  return { notices };
+}
 
 /** Loads the snapshot: composite kinds from their definitions, the composites, the kinds they reference, and events. */
 export async function loadSnapshot(reader: ClusterReader): Promise<ClusterSnapshot> {
-  let xrds: K8sObject[];
-  try {
-    xrds = await reader.list(XRD.group, XRD.version, XRD.kind);
-  } catch (error) {
-    return emptySnapshot(`Could not list CompositeResourceDefinitions: ${describeError(error)}`);
+  const definitions = await listDefinitions(reader);
+  if ('notices' in definitions) {
+    return emptySnapshot(definitions.notices);
   }
+  const xrds = definitions.xrds;
 
   const snapshot: ClusterSnapshot = { composites: [], objects: [], events: [], unreadableIds: new Set(), notices: [] };
   const composites: K8sObject[] = [];
@@ -89,6 +120,6 @@ export async function loadSnapshot(reader: ClusterReader): Promise<ClusterSnapsh
   return snapshot;
 }
 
-function emptySnapshot(notice: string): ClusterSnapshot {
-  return { composites: [], objects: [], events: [], unreadableIds: new Set(), notices: [notice] };
+function emptySnapshot(notices: string[]): ClusterSnapshot {
+  return { composites: [], objects: [], events: [], unreadableIds: new Set(), notices };
 }

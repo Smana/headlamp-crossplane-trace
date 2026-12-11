@@ -1,8 +1,10 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import packageJson from './package.json';
 
 /**
- * Builds the plugin bundle Headlamp loads: `npm run build` writes
- * `dist/main.js`.
+ * Builds the plugin Headlamp loads: `npm run build` writes `dist/main.js`, the
+ * bundle, and `dist/package.json`, the manifest Headlamp checks before it runs
+ * the bundle.
  *
  * This is not `vite.config.ts` on purpose. Vitest and Storybook pick that file
  * up, and neither needs a library build. `package.json` names this file in the
@@ -21,7 +23,46 @@ const PLUGIN_LIB_GLOBALS = {
   'react-dom': 'pluginLib.ReactDom',
 };
 
+/**
+ * The version range of `@kinvolk/headlamp-plugin` that Headlamp reads from a
+ * plugin's `package.json` to decide whether the plugin is compatible. Headlamp
+ * only reads it: it installs nothing, and the plugin takes its library from
+ * `pluginLib`. The range is therefore declared here and not in the root
+ * `package.json`, which stays installable without that package.
+ */
+const HEADLAMP_PLUGIN_COMPATIBILITY = '^0.14.0';
+
+/**
+ * Writes `package.json` next to `main.js`, so that the two files of `dist/`
+ * are the whole plugin directory Headlamp loads: its name, version,
+ * description and license come from the root `package.json`.
+ */
+function distManifest(): Plugin {
+  return {
+    name: 'headlamp-crossplane-trace:dist-manifest',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'package.json',
+        source: `${JSON.stringify(
+          {
+            name: packageJson.name,
+            version: packageJson.version,
+            description: packageJson.description,
+            license: packageJson.license,
+            main: 'main.js',
+            devDependencies: { '@kinvolk/headlamp-plugin': HEADLAMP_PLUGIN_COMPATIBILITY },
+          },
+          null,
+          2
+        )}\n`,
+      });
+    },
+  };
+}
+
 export default defineConfig({
+  plugins: [distManifest()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

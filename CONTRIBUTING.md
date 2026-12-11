@@ -27,7 +27,7 @@ npm run tsc             # typecheck, no emit
 npm run lint            # ESLint, zero warnings allowed
 npm run test            # Vitest, including a smoke test over fixtures/*.json
 npm run storybook-build # static Storybook in storybook-static/
-npm run build           # the Headlamp plugin bundle in dist/main.js
+npm run build           # the Headlamp plugin bundle in dist/main.js and its manifest in dist/package.json
 ```
 
 ## Developing the UI

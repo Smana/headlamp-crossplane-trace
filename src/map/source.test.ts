@@ -261,11 +261,11 @@ function clusterAnswers(fixture: Fixture): Record<string, unknown> {
   const kind = (name: string, resource: string) => ({ resources: [{ name, kind: resource }] });
   const list = (ofKind: string) => ({ items: fixture.objects.filter((object) => object.kind === ofKind) });
   return {
-    '/apis/apiextensions.k8s.io/v1': kind('compositeresourcedefinitions', 'CompositeResourceDefinition'),
-    '/apis/apiextensions.k8s.io/v1/compositeresourcedefinitions': {
+    '/apis/apiextensions.crossplane.io/v1': kind('compositeresourcedefinitions', 'CompositeResourceDefinition'),
+    '/apis/apiextensions.crossplane.io/v1/compositeresourcedefinitions': {
       items: [
         {
-          apiVersion: 'apiextensions.k8s.io/v1',
+          apiVersion: 'apiextensions.crossplane.io/v1',
           kind: 'CompositeResourceDefinition',
           spec: {
             group: 'platform.example.io',
@@ -330,12 +330,18 @@ describe('createCrossplaneMapSource', () => {
   });
 
   it('reports an empty graph and the notice when the composite kinds cannot be discovered', async () => {
-    const proxy = fakeApiProxy({ '/apis/apiextensions.k8s.io/v1': new Error('forbidden') });
+    const proxy = fakeApiProxy({
+      '/apis/apiextensions.crossplane.io/v1': new Error('forbidden'),
+      '/apis/apiextensions.crossplane.io/v2': new Error('forbidden'),
+    });
 
     const loaded = await createCrossplaneMapSource({ ApiProxy: proxy }).load();
 
     expect(loaded.graph).toEqual({ nodes: [], edges: [] });
-    expect(loaded.notices).toEqual(['Could not list CompositeResourceDefinitions: forbidden']);
+    expect(loaded.notices).toEqual([
+      'Could not list CompositeResourceDefinitions (apiextensions.crossplane.io/v1): forbidden',
+      'Could not list CompositeResourceDefinitions (apiextensions.crossplane.io/v2): forbidden',
+    ]);
   });
 });
 

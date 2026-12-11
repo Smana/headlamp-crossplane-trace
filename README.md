@@ -63,8 +63,10 @@ flowchart LR
     rollup --> map["Map Source<br/>status graph"]
 ```
 
-1. `discoverCompositeKinds` reads the cluster's `CompositeResourceDefinition`s and keeps the
-   namespaced ones, which are the Crossplane v2 composite resources.
+1. The loaders list the cluster's `CompositeResourceDefinition`s from the Crossplane API group,
+   `apiextensions.crossplane.io` (`v1`, or `v2` on a cluster that no longer serves `v1`), and
+   `discoverCompositeKinds` keeps the namespaced ones, which are the Crossplane v2 composite
+   resources.
 2. The loaders list the composite resources of those kinds, then every kind the composites reference.
 3. `buildTrace` turns the objects into a tree. The children of a node are its
    `spec.crossplane.resourceRefs` and the objects whose `metadata.ownerReferences` point at it.
@@ -84,17 +86,24 @@ You need Node.js 24 or later, npm, and a Headlamp that loads plugins.
    npm run build
    ```
 
-   `npm run build` writes `dist/main.js`, the bundle Headlamp loads.
+   `npm run build` writes two files: `dist/main.js`, the bundle Headlamp loads, and
+   `dist/package.json`, the manifest Headlamp reads before it loads the bundle.
 
-2. Copy `package.json` and `dist/main.js` into a `headlamp-crossplane-trace` folder inside
-   Headlamp's plugins directory, keeping this layout:
+2. Copy both files into a `headlamp-crossplane-trace` folder inside Headlamp's plugins
+   directory: the manifest as the folder's `package.json`, the bundle as `dist/main.js`, keeping
+   this layout:
 
    ```text
    <plugins directory>/headlamp-crossplane-trace/
-   ├── package.json
+   ├── package.json       (dist/package.json)
    └── dist/
         └── main.js
    ```
+
+   The manifest declares `@kinvolk/headlamp-plugin`, which is how Headlamp tells a compatible
+   plugin from one it should disable. Use the manifest `npm run build` writes rather than the
+   repository's own `package.json`, which does not declare it: the plugin takes Headlamp's library
+   from Headlamp itself and never installs that package.
 
    The plugins directory is `~/.config/Headlamp/plugins` on Linux,
    `~/Library/Application Support/Headlamp/plugins` on macOS and `%APPDATA%\Headlamp\plugins` on
@@ -116,8 +125,8 @@ Open Headlamp and select **Crossplane** in the sidebar. The plugin registers two
 ### Permissions
 
 The plugin shows whatever the user it runs as may read. For a complete trace, that user needs to
-list `CompositeResourceDefinition`s, the composite and composed kinds the traces visit, and
-`Event`s. Whatever it may not list is reported on the page as not readable, with the error from
+list `CompositeResourceDefinition`s (in the `apiextensions.crossplane.io` API group), the
+composite and composed kinds the traces visit, and `Event`s. Whatever it may not list is reported on the page as not readable, with the error from
 the API server.
 
 ## Development
@@ -131,7 +140,7 @@ npm run tsc             # typecheck, no emit
 npm run lint            # ESLint, zero warnings allowed
 npm run test            # Vitest, including a smoke test over fixtures/*.json
 npm run storybook-build # static Storybook in storybook-static/
-npm run build           # the Headlamp plugin bundle in dist/main.js
+npm run build           # the Headlamp plugin bundle in dist/main.js and its manifest in dist/package.json
 ```
 
 `npm run storybook` starts Storybook on <http://localhost:6006>. Each of the three fixtures below

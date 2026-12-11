@@ -5,7 +5,7 @@ import type { K8sObject } from './types';
 /** A `CompositeResourceDefinition` for a namespaced composite kind. */
 function xrd(group: string, kind: string, plural: string, versions: { name: string; served?: boolean; storage?: boolean }[], scope = 'Namespaced'): K8sObject {
   return {
-    apiVersion: 'apiextensions.k8s.io/v1',
+    apiVersion: 'apiextensions.crossplane.io/v1',
     kind: 'CompositeResourceDefinition',
     metadata: { name: `${plural}.${group}` },
     spec: {
