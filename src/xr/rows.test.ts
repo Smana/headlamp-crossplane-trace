@@ -3,7 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { buildTrace } from '../trace/build';
 import { rollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject } from '../trace/types';
-import { compositeRow, sortCompositeRows, traceRoute, type CompositeRow } from './rows';
+import {
+  NO_COMPOSITE_ROW_FILTER,
+  compositeRow,
+  distinctSorted,
+  filterCompositeRows,
+  isCompositeRowFilterActive,
+  sortCompositeRows,
+  toggleCompositeRowStatus,
+  traceRoute,
+  type CompositeResourceRow,
+  type CompositeRowFilter,
+} from './rows';
 
 interface Fixture {
   description: string;
@@ -25,7 +36,7 @@ const FIXTURES: Record<string, Fixture> = {
 };
 
 /** The row of the composite (`App/demo-app`) of one fixture. */
-export function fixtureRow(file: keyof typeof FIXTURES): CompositeRow {
+export function fixtureRow(file: keyof typeof FIXTURES): CompositeResourceRow {
   const fixture = FIXTURES[file];
   const root = fixture.objects.find((object) => object.kind === 'App');
   if (!root) {
@@ -35,7 +46,7 @@ export function fixtureRow(file: keyof typeof FIXTURES): CompositeRow {
 }
 
 /** The rows of the three fixtures, named after the scenario they come from. */
-export function fixtureRows(): CompositeRow[] {
+export function fixtureRows(): CompositeResourceRow[] {
   return (Object.keys(FIXTURES) as (keyof typeof FIXTURES)[]).map((file) => ({
     ...fixtureRow(file),
     name: `${fixtureRow(file).name} (${file})`,
@@ -75,7 +86,7 @@ describe('sortCompositeRows', () => {
   });
 
   it('orders every status by statusSeverity, worst first', () => {
-    const row = (status: CompositeRow['status']): CompositeRow => ({
+    const row = (status: CompositeResourceRow['status']): CompositeResourceRow => ({
       id: status,
       apiVersion: 'g/v1',
       kind: 'K',
@@ -84,7 +95,7 @@ describe('sortCompositeRows', () => {
       status,
       failingLeaf: null,
     });
-    const statuses: CompositeRow['status'][] = ['ready', 'failing', 'unknown', 'not-readable', 'missing'];
+    const statuses: CompositeResourceRow['status'][] = ['ready', 'failing', 'unknown', 'not-readable', 'missing'];
     expect(sortCompositeRows(statuses.map(row)).map((entry) => entry.status)).toEqual([
       'not-readable',
       'missing',
@@ -95,7 +106,7 @@ describe('sortCompositeRows', () => {
   });
 
   it('breaks ties by kind, namespace and name, in that order, without mutating the input', () => {
-    const row = (kind: string, namespace: string, name: string): CompositeRow => ({
+    const row = (kind: string, namespace: string, name: string): CompositeResourceRow => ({
       id: `${kind}/${namespace}/${name}`,
       apiVersion: 'g/v1',
       kind,
@@ -109,6 +120,149 @@ describe('sortCompositeRows', () => {
 
     expect(sortCompositeRows(rows).map((entry) => entry.id)).toEqual(['A/a/m', 'A/z/x', 'A/z/y', 'B/a/x']);
     expect(JSON.stringify(rows)).toBe(before);
+  });
+});
+
+/** A row with only what the filters read; `status` is `ready` unless given. */
+function rowOf(kind: string, namespace: string, name: string, status: CompositeResourceRow['status'] = 'ready', reason?: string): CompositeResourceRow {
+  return {
+    id: `${kind}/${namespace}/${name}`,
+    apiVersion: 'example.org/v1',
+    kind,
+    namespace,
+    name,
+    status,
+    failingLeaf: null,
+    ...(reason === undefined ? {} : { reason }),
+  };
+}
+
+/** Rows across kinds, namespaces and every status a filter selects. */
+function filterRows(): CompositeResourceRow[] {
+  return [
+    rowOf('App', 'demo', 'demo-app'),
+    rowOf('App', 'team-a', 'web', 'failing', 'ImagePullBackOff'),
+    rowOf('Bucket', 'team-a', 'assets', 'missing', 'NotFound'),
+    rowOf('Bucket', 'team-b', 'logs', 'not-readable', 'Forbidden'),
+    rowOf('PostgreSQL', 'team-b', 'db'),
+  ];
+}
+
+describe('filterCompositeRows', () => {
+  const all = (filter: Partial<CompositeRowFilter>): string[] => filterCompositeRows(filterRows(), { ...NO_COMPOSITE_ROW_FILTER, ...filter }).map((row) => row.id);
+
+  it('shows every row, in the given order, for the empty filter', () => {
+    expect(all({})).toEqual(['App/demo/demo-app', 'App/team-a/web', 'Bucket/team-a/assets', 'Bucket/team-b/logs', 'PostgreSQL/team-b/db']);
+    expect(all({ query: '   ' })).toHaveLength(5);
+  });
+
+  it('matches the query case-insensitively against the name, namespace, kind and reason', () => {
+    expect(all({ query: 'WEB' })).toEqual(['App/team-a/web']);
+    expect(all({ query: 'TEAM-B' })).toEqual(['Bucket/team-b/logs', 'PostgreSQL/team-b/db']);
+    expect(all({ query: 'bucket' })).toEqual(['Bucket/team-a/assets', 'Bucket/team-b/logs']);
+    expect(all({ query: 'notfound' })).toEqual(['Bucket/team-a/assets']);
+  });
+
+  it('trims the query and matches it as a substring of any of the four fields', () => {
+    expect(all({ query: '  team-a  ' })).toEqual(['App/team-a/web', 'Bucket/team-a/assets']);
+    expect(all({ query: 'eam' })).toEqual(['App/team-a/web', 'Bucket/team-a/assets', 'Bucket/team-b/logs', 'PostgreSQL/team-b/db']);
+    expect(all({ query: 'demo-app' })).toEqual(['App/demo/demo-app']);
+  });
+
+  it('shows no row when none of the four fields contains the query', () => {
+    expect(all({ query: 'ready' })).toEqual([]);
+    expect(all({ query: 'example.org' })).toEqual([]);
+  });
+
+  it('matches the exact kind or namespace, and all of them when empty', () => {
+    expect(all({ kind: 'App' })).toEqual(['App/demo/demo-app', 'App/team-a/web']);
+    expect(all({ namespace: 'team-a' })).toEqual(['App/team-a/web', 'Bucket/team-a/assets']);
+    expect(all({ kind: '', namespace: '' })).toHaveLength(5);
+    expect(all({ kind: 'app' })).toEqual([]);
+    expect(all({ namespace: 'team' })).toEqual([]);
+  });
+
+  it("selects one status, `missing` covering the rows that are not readable as well", () => {
+    expect(all({ status: 'failing' })).toEqual(['App/team-a/web']);
+    expect(all({ status: 'missing' })).toEqual(['Bucket/team-a/assets', 'Bucket/team-b/logs']);
+    expect(all({ status: 'ready' })).toEqual(['App/demo/demo-app', 'PostgreSQL/team-b/db']);
+    expect(all({ status: 'all' })).toHaveLength(5);
+  });
+
+  it('combines the query, the kind, the namespace and the status, each narrowing the others', () => {
+    expect(all({ kind: 'Bucket', status: 'missing' })).toEqual(['Bucket/team-a/assets', 'Bucket/team-b/logs']);
+    expect(all({ kind: 'Bucket', namespace: 'team-a', status: 'missing' })).toEqual(['Bucket/team-a/assets']);
+    expect(all({ namespace: 'team-b', status: 'missing', query: 'forbid' })).toEqual(['Bucket/team-b/logs']);
+    expect(all({ kind: 'App', namespace: 'team-b' })).toEqual([]);
+    expect(all({ query: 'team-a', status: 'ready' })).toEqual([]);
+  });
+
+  it('keeps the rows it shows as they were and does not mutate the input or the filter', () => {
+    const rows = filterRows();
+    const filter: CompositeRowFilter = { query: ' a ', kind: 'Bucket', namespace: 'team-a', status: 'all' };
+    const before = JSON.stringify({ rows, filter });
+
+    const shown = filterCompositeRows(rows, filter);
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toBe(rows[2]);
+    expect(JSON.stringify({ rows, filter })).toBe(before);
+    expect(filterCompositeRows([], filter)).toEqual([]);
+  });
+});
+
+describe('toggleCompositeRowStatus', () => {
+  it('selects the status of the chip that was clicked', () => {
+    expect(toggleCompositeRowStatus(NO_COMPOSITE_ROW_FILTER, 'failing')).toEqual({ ...NO_COMPOSITE_ROW_FILTER, status: 'failing' });
+    expect(toggleCompositeRowStatus({ ...NO_COMPOSITE_ROW_FILTER, status: 'ready' }, 'missing')).toMatchObject({ status: 'missing' });
+  });
+
+  it("clears the status to `all` when the chip clicked is the active one", () => {
+    expect(toggleCompositeRowStatus({ ...NO_COMPOSITE_ROW_FILTER, status: 'failing' }, 'failing')).toEqual(NO_COMPOSITE_ROW_FILTER);
+  });
+
+  it('keeps the query, the kind and the namespace, and does not mutate the filter', () => {
+    const filter: CompositeRowFilter = { query: 'web', kind: 'App', namespace: 'team-a', status: 'ready' };
+    const toggled = toggleCompositeRowStatus(filter, 'failing');
+
+    expect(toggled).toEqual({ query: 'web', kind: 'App', namespace: 'team-a', status: 'failing' });
+    expect(filter.status).toBe('ready');
+  });
+});
+
+describe('isCompositeRowFilterActive', () => {
+  it('is false only for the filter that shows every row', () => {
+    expect(isCompositeRowFilterActive(NO_COMPOSITE_ROW_FILTER)).toBe(false);
+    expect(isCompositeRowFilterActive({ ...NO_COMPOSITE_ROW_FILTER, query: '  ' })).toBe(false);
+  });
+
+  it('is true when the query, the kind, the namespace or the status selects a subset', () => {
+    expect(isCompositeRowFilterActive({ ...NO_COMPOSITE_ROW_FILTER, query: 'web' })).toBe(true);
+    expect(isCompositeRowFilterActive({ ...NO_COMPOSITE_ROW_FILTER, kind: 'App' })).toBe(true);
+    expect(isCompositeRowFilterActive({ ...NO_COMPOSITE_ROW_FILTER, namespace: 'team-a' })).toBe(true);
+    expect(isCompositeRowFilterActive({ ...NO_COMPOSITE_ROW_FILTER, status: 'ready' })).toBe(true);
+  });
+});
+
+describe('distinctSorted', () => {
+  it('lists each distinct value once, in code point order', () => {
+    expect(distinctSorted(['team-b', 'App', 'team-a', 'App', 'Bucket', 'team-a'])).toEqual(['App', 'Bucket', 'team-a', 'team-b']);
+  });
+
+  it('orders by code points, so capitals sort before lower case whatever the locale', () => {
+    expect(distinctSorted(['b', 'A', 'a', 'B'])).toEqual(['A', 'B', 'a', 'b']);
+  });
+
+  it('leaves out the empty value, which stands for every kind or namespace in a filter', () => {
+    expect(distinctSorted(['', 'App', '', 'Bucket'])).toEqual(['App', 'Bucket']);
+    expect(distinctSorted([])).toEqual([]);
+    expect(distinctSorted(['', ''])).toEqual([]);
+  });
+
+  it('does not mutate the input', () => {
+    const values = ['b', 'a', 'b'];
+    distinctSorted(values);
+    expect(values).toEqual(['b', 'a', 'b']);
   });
 });
 

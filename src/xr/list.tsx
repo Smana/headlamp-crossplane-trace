@@ -2,10 +2,22 @@ import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent, t
 import { buildTrace } from '../trace/build';
 import { rollup, type ConditionStatus, type NodeStatus } from '../trace/rollup';
 import { StatusBadge } from '../ui/StatusBadge';
-import { baseStyle, cardShadow, hairline, ink, monoStyle, outerCardStyle, radius, statusColors, surface } from '../ui/theme';
+import { baseStyle, cardShadow, fontSans, hairline, ink, monoStyle, outerCardStyle, radius, statusColors, surface } from '../ui/theme';
 import { clusterPath, headlampClusterReader, type HeadlampPluginLib, type HeadlampRouter } from './headlamp';
 import { loadSnapshot, type ClusterSnapshot } from './loader';
-import { compositeRow, sortCompositeRows, traceRoute, type CompositeRow } from './rows';
+import {
+  NO_COMPOSITE_ROW_FILTER,
+  compositeRow,
+  distinctSorted,
+  filterCompositeRows,
+  isCompositeRowFilterActive,
+  sortCompositeRows,
+  toggleCompositeRowStatus,
+  traceRoute,
+  type CompositeResourceRow,
+  type CompositeRowFilter,
+  type CompositeRowFilterStatus,
+} from './rows';
 
 /**
  * The composite resource list.
@@ -19,20 +31,33 @@ import { compositeRow, sortCompositeRows, traceRoute, type CompositeRow } from '
 
 export interface CompositeResourceListViewProps {
   /** One row per composite resource, in any order: failing, missing and not readable rows are shown first. */
-  rows: readonly CompositeRow[];
+  rows: readonly CompositeResourceRow[];
   /** What could not be loaded. */
   notices?: readonly string[];
   /** Called with the row that was clicked or activated with the keyboard. */
-  onSelect?: (row: CompositeRow) => void;
+  onSelect?: (row: CompositeResourceRow) => void;
   /** Whether the rows are still loading. */
   loading?: boolean;
+  /** The filter the view opens with: none by default. Stories and tests use it to show a filtered list. */
+  initialFilter?: CompositeRowFilter;
 }
 
 const COLUMNS = ['Kind', 'Namespace', 'Name', 'Ready', 'Synced', 'Status', 'Failing Leaf / Reason'] as const;
 
-export function CompositeResourceListView({ rows, notices = [], onSelect, loading = false }: CompositeResourceListViewProps) {
+export function CompositeResourceListView({ rows, notices = [], onSelect, loading = false, initialFilter }: CompositeResourceListViewProps) {
+  const [filter, setFilter] = useState<CompositeRowFilter>(initialFilter ?? NO_COMPOSITE_ROW_FILTER);
   const sorted = useMemo(() => sortCompositeRows(rows), [rows]);
   const counts = useMemo(() => countByStatus(sorted), [sorted]);
+  // The options come from the rows, so no kind or namespace is hardcoded; a
+  // selected value the rows no longer contain is read as "all", the option the
+  // select then shows.
+  const kinds = useMemo(() => distinctSorted(rows.map((row) => row.kind)), [rows]);
+  const namespaces = useMemo(() => distinctSorted(rows.map((row) => row.namespace)), [rows]);
+  const kind = kinds.includes(filter.kind) ? filter.kind : '';
+  const namespace = namespaces.includes(filter.namespace) ? filter.namespace : '';
+  const shown = useMemo(() => filterCompositeRows(sorted, { ...filter, kind, namespace }), [sorted, filter, kind, namespace]);
+  const filtered = isCompositeRowFilterActive({ ...filter, kind, namespace });
+  const clear = () => setFilter({ ...NO_COMPOSITE_ROW_FILTER });
 
   return (
     <div style={styles.view}>
@@ -42,15 +67,18 @@ export function CompositeResourceListView({ rows, notices = [], onSelect, loadin
           <h2 style={styles.title}>Crossplane Composite Resources</h2>
           <p style={styles.subtitle}>Discovered dynamically across Crossplane v2 XRDs</p>
         </div>
+        {/* Each chip is a toggle: it shows only the rows of its status, and clicking it again shows every row. */}
         <div style={styles.summary} role="group" aria-label="Composite resources by status">
-          <span style={styles.metric}>
-            Total <span style={styles.metricValue}>{sorted.length}</span>
-          </span>
-          <StatusBadge status="failing" label="Failing" count={counts.failing} />
-          <StatusBadge status="missing" label="Missing" count={counts.missing} />
+          <FilterChip active={filter.status === 'all'} onClick={() => setFilter((previous) => ({ ...previous, status: 'all' }))} inactiveTitle="Show every composite resource">
+            <span style={styles.metric}>
+              Total <span style={styles.metricValue}>{sorted.length}</span>
+            </span>
+          </FilterChip>
+          <StatusFilterChip filter={filter} status="failing" label="Failing" count={counts.failing} onChange={setFilter} />
+          <StatusFilterChip filter={filter} status="missing" label="Missing" count={counts.missing} onChange={setFilter} />
           {counts['not-readable'] > 0 && <StatusBadge status="not-readable" label="Not readable" count={counts['not-readable']} />}
           {counts.unknown > 0 && <StatusBadge status="unknown" label="Unknown" count={counts.unknown} />}
-          <StatusBadge status="ready" label="Ready" count={counts.ready} />
+          <StatusFilterChip filter={filter} status="ready" label="Ready" count={counts.ready} onChange={setFilter} />
         </div>
       </header>
       {notices.length > 0 && (
@@ -63,6 +91,57 @@ export function CompositeResourceListView({ rows, notices = [], onSelect, loadin
         </div>
       )}
       <div style={styles.card}>
+        {sorted.length > 0 && (
+          <div style={styles.toolbar} role="search" aria-label="Filter composite resources">
+            <input
+              type="search"
+              className="xpt-input"
+              style={styles.search}
+              aria-label="Search composite resources"
+              placeholder="Search by name, kind, namespace, or reason..."
+              value={filter.query}
+              onChange={(event) => setFilter((previous) => ({ ...previous, query: event.target.value }))}
+            />
+            <select
+              className="xpt-input"
+              style={styles.select}
+              aria-label="Filter by kind"
+              value={kind}
+              onChange={(event) => setFilter((previous) => ({ ...previous, kind: event.target.value }))}
+            >
+              <option value="">All kinds</option>
+              {kinds.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+            <select
+              className="xpt-input"
+              style={styles.select}
+              aria-label="Filter by namespace"
+              value={namespace}
+              onChange={(event) => setFilter((previous) => ({ ...previous, namespace: event.target.value }))}
+            >
+              <option value="">All namespaces</option>
+              {namespaces.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+            {filtered && (
+              <>
+                <span style={styles.counter} aria-live="polite">
+                  Showing {shown.length} of {sorted.length}
+                </span>
+                <button type="button" className="xpt-button" style={styles.clear} onClick={clear}>
+                  Clear filters
+                </button>
+              </>
+            )}
+          </div>
+        )}
         <div style={styles.scroll}>
           <table style={styles.table}>
             <thead>
@@ -75,17 +154,83 @@ export function CompositeResourceListView({ rows, notices = [], onSelect, loadin
               </tr>
             </thead>
             <tbody>
-              {sorted.map((row) => (
+              {shown.map((row) => (
                 <CompositeResourceListRow key={row.id} row={row} onSelect={onSelect} />
               ))}
             </tbody>
           </table>
         </div>
-        {sorted.length === 0 && (
-          <p style={styles.empty}>{loading ? 'Loading composite resources…' : 'No composite resources found.'}</p>
-        )}
+        {shown.length === 0 &&
+          (sorted.length > 0 ? (
+            // Rows exist but the filter hides them all: offer to clear it, not the message of a cluster without composites.
+            <div style={styles.emptyFilter}>
+              <p style={styles.emptyText}>No composite resources match the current filters.</p>
+              <button type="button" className="xpt-button" style={styles.clear} onClick={clear}>
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <p style={styles.empty}>{loading ? 'Loading composite resources…' : 'No composite resources found.'}</p>
+          ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * One status chip of the header as a toggle button: pressed while it is the
+ * active status filter. `missing` also selects the rows that are not readable,
+ * as `filterCompositeRows` does.
+ */
+function StatusFilterChip({
+  filter,
+  status,
+  label,
+  count,
+  onChange,
+}: {
+  filter: CompositeRowFilter;
+  status: CompositeRowFilterStatus;
+  label: string;
+  count: number;
+  onChange: (update: (previous: CompositeRowFilter) => CompositeRowFilter) => void;
+}) {
+  const active = filter.status === status;
+  return (
+    <FilterChip
+      active={active}
+      onClick={() => onChange((previous) => toggleCompositeRowStatus(previous, status))}
+      inactiveTitle={`Show only ${label.toLowerCase()} composite resources`}
+    >
+      <StatusBadge status={status} label={label} count={count} />
+    </FilterChip>
+  );
+}
+
+/** A chip of the header as a toggle button: a hairline ring around the chip while it is pressed. */
+function FilterChip({
+  active,
+  onClick,
+  inactiveTitle,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  /** What clicking does while the chip is not pressed; pressed, it clears the status filter. */
+  inactiveTitle: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="xpt-button"
+      style={{ ...styles.chip, ...(active ? styles.chipPressed : undefined) }}
+      aria-pressed={active}
+      title={active ? 'Show every composite resource' : inactiveTitle}
+      onClick={onClick}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -93,8 +238,8 @@ function CompositeResourceListRow({
   row,
   onSelect,
 }: {
-  row: CompositeRow;
-  onSelect?: (row: CompositeRow) => void;
+  row: CompositeResourceRow;
+  onSelect?: (row: CompositeResourceRow) => void;
 }) {
   // Without a selection handler the row is still a table row: cells placed
   // directly in the body would render as one line instead of one row each.
@@ -126,7 +271,7 @@ function CompositeResourceListRow({
   );
 }
 
-function RowCells({ row }: { row: CompositeRow }) {
+function RowCells({ row }: { row: CompositeResourceRow }) {
   const leaf = row.failingLeaf;
   const failure = `${row.reason ?? (leaf ? leaf.status : '—')}${
     row.message !== undefined && row.message !== row.reason ? `: ${row.message}` : ''
@@ -195,11 +340,12 @@ const INTERACTIVE_CSS = [
   '.xpt-row-link:focus-visible { outline: 2px solid #94a3b8; outline-offset: -2px; }',
   '.xpt-button:hover { background-color: #f1f5f9; border-color: #cbd5e1; color: #0f172a; }',
   '.xpt-button:focus-visible { outline: 2px solid #94a3b8; outline-offset: 1px; }',
+  '.xpt-input:focus-visible { outline: 2px solid #94a3b8; outline-offset: 1px; }',
   '.xpt-node-card:hover { box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.06); }',
 ].join('\n');
 
 /** How many rows have each status. */
-function countByStatus(rows: readonly CompositeRow[]): Record<NodeStatus, number> {
+function countByStatus(rows: readonly CompositeResourceRow[]): Record<NodeStatus, number> {
   const counts: Record<NodeStatus, number> = { 'not-readable': 0, missing: 0, failing: 0, unknown: 0, ready: 0 };
   for (const row of rows) {
     counts[row.status] += 1;
@@ -247,7 +393,7 @@ export function CompositeResourceList({ lib }: CompositeResourceListProps) {
 }
 
 /** Where the list goes when `row` is selected: the trace route of its composite resource, in the cluster the list is open on. */
-export function traceHref(lib: Pick<HeadlampPluginLib, 'Utils'>, row: CompositeRow): string {
+export function traceHref(lib: Pick<HeadlampPluginLib, 'Utils'>, row: CompositeResourceRow): string {
   return clusterPath(lib, traceRoute(row));
 }
 
@@ -264,7 +410,7 @@ function NavigatingCompositeResourceList({
 }: {
   lib: HeadlampPluginLib;
   router: HeadlampRouter;
-  rows: CompositeRow[];
+  rows: CompositeResourceRow[];
   notices: string[];
   loading: boolean;
 }) {
@@ -280,7 +426,7 @@ function NavigatingCompositeResourceList({
 }
 
 /** One row per composite, each traced against the whole snapshot. */
-function rowsOf(snapshot: ClusterSnapshot | null): CompositeRow[] {
+function rowsOf(snapshot: ClusterSnapshot | null): CompositeResourceRow[] {
   if (!snapshot) {
     return [];
   }
@@ -315,6 +461,47 @@ const styles: Record<string, CSSProperties> = {
     fontVariantNumeric: 'tabular-nums',
   },
   metricValue: { color: ink.text },
+  // A chip as a toggle: transparent until pressed, when a ring of the same shape hugs the badge.
+  chip: {
+    display: 'inline-flex',
+    padding: 2,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: 'transparent',
+    fontFamily: 'inherit',
+    lineHeight: 0,
+    cursor: 'pointer',
+  },
+  chipPressed: { borderColor: ink.faint, background: '#e2e8f0' },
+  // The filter toolbar: search, the kind and namespace lists, then the count and the way back.
+  toolbar: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '10px 16px', borderBottom: `1px solid ${hairline}`, background: '#f8fafc' },
+  control: {
+    fontFamily: fontSans,
+    padding: '5px 10px',
+    borderRadius: radius.inner,
+    border: `1px solid ${hairline}`,
+    background: surface,
+    color: ink.text,
+    fontSize: 13,
+    lineHeight: '18px',
+  },
+  search: { minWidth: 220, flex: '1 1 240px' },
+  select: { ...monoStyle, fontSize: 12, maxWidth: 240 },
+  counter: { color: ink.muted, fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' },
+  clear: {
+    fontFamily: fontSans,
+    padding: '3px 10px',
+    borderRadius: radius.pill,
+    border: `1px solid ${hairline}`,
+    background: surface,
+    color: ink.muted,
+    fontSize: 12,
+    fontWeight: 600,
+    lineHeight: '18px',
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+  },
   notices: { ...innerSurface, border: `1px solid ${statusColors.missing.border}`, background: statusColors.missing.bg, color: statusColors.missing.text, padding: '4px 12px', marginBottom: 12 },
   notice: { margin: '4px 0' },
   // The table's card: its corners clip the table, which scrolls inside it.
@@ -364,6 +551,9 @@ const styles: Record<string, CSSProperties> = {
   },
   conditionName: { color: ink.muted, fontWeight: 500 },
   empty: { margin: 0, padding: '24px 16px', color: ink.muted, textAlign: 'center' },
+  // Rows exist but the filter hides them all: the message, and the button that shows them again.
+  emptyFilter: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '24px 16px' },
+  emptyText: { margin: 0, color: ink.muted, textAlign: 'center' },
 };
 
 /** The chip of a condition: green for `True`, red for `False`, neutral for no condition. */

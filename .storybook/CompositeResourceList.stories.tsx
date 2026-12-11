@@ -6,7 +6,7 @@ import { buildTrace } from '../src/trace/build';
 import { rollup } from '../src/trace/rollup';
 import type { K8sEvent, K8sObject } from '../src/trace/types';
 import { CompositeResourceListView } from '../src/xr/list';
-import { compositeRow, type CompositeRow } from '../src/xr/rows';
+import { compositeRow, type CompositeResourceRow } from '../src/xr/rows';
 
 interface Fixture {
   description: string;
@@ -15,7 +15,7 @@ interface Fixture {
 }
 
 /** The row of the composite of a fixture. */
-function rowOf(fixture: Fixture): CompositeRow {
+function rowOf(fixture: Fixture): CompositeResourceRow {
   const root = fixture.objects.find((object) => object.kind === 'App') ?? fixture.objects[0];
   return compositeRow(rollup(buildTrace(root, fixture.objects, fixture.events)));
 }
@@ -25,7 +25,7 @@ function rowOf(fixture: Fixture): CompositeRow {
  * Deployment, and with a missing HTTPRoute. The scenario is added to each
  * name, since the three captures share one `demo-app`.
  */
-function rowsOfAllFixtures(): CompositeRow[] {
+function rowsOfAllFixtures(): CompositeResourceRow[] {
   const scenarios: [string, Fixture][] = [
     ['healthy', healthy],
     ['failing-managed', failingManaged],
@@ -60,4 +60,14 @@ export const FailingManaged: Story = {
 
 export const MissingRef: Story = {
   args: { rows: [rowOf(missingRef)] },
+};
+
+/** The filters at work: the Missing chip pressed and the kind narrowed to `App`, with the count and the way back. */
+export const Filtered: Story = {
+  args: { rows: rowsOfAllFixtures(), initialFilter: { query: '', kind: 'App', namespace: '', status: 'missing' } },
+};
+
+/** A filter no row satisfies: the list says so instead of reporting an empty cluster. */
+export const FilteredToNothing: Story = {
+  args: { rows: rowsOfAllFixtures(), initialFilter: { query: 'no-such-reason', kind: '', namespace: '', status: 'all' } },
 };

@@ -13,7 +13,7 @@ import { statusSeverity } from '../trace/rollup';
 export const TRACE_ROUTE = '/crossplane/trace/:group/:version/:kind/:namespace/:name';
 
 /** One composite resource in the list. */
-export interface CompositeRow {
+export interface CompositeResourceRow {
   /** `apiVersion/kind/namespace/name`. */
   id: string;
   apiVersion: string;
@@ -52,7 +52,7 @@ export interface TraceTarget {
 }
 
 /** Turns the rollup of one composite's trace into its row. */
-export function compositeRow(trace: TraceRollup): CompositeRow {
+export function compositeRow(trace: TraceRollup): CompositeResourceRow {
   const { root, failingLeaf } = trace;
   const reason = failingLeaf?.reason ?? root.reason;
   const message = failingLeaf?.message ?? root.message;
@@ -77,7 +77,7 @@ export function compositeRow(trace: TraceRollup): CompositeRow {
  * name in code point order, so the order never depends on the input or on a
  * locale. The input is not mutated.
  */
-export function sortCompositeRows<T extends CompositeRow>(rows: readonly T[]): T[] {
+export function sortCompositeRows<T extends CompositeResourceRow>(rows: readonly T[]): T[] {
   return [...rows].sort(
     (a, b) =>
       statusSeverity(b.status) - statusSeverity(a.status) ||
@@ -97,4 +97,69 @@ export function traceRoute(target: TraceTarget): string {
 /** Code point order, so the result does not depend on a locale. */
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Which rows the list shows. Every field is empty or `'all'` in `NO_COMPOSITE_ROW_FILTER`, which matches every row. */
+export interface CompositeRowFilter {
+  /** Matched, trimmed and case-insensitively, against `name`, `namespace`, `kind` and `reason`; empty matches every row. */
+  query: string;
+  /** The exact kind to show; empty for every kind. */
+  kind: string;
+  /** The exact namespace to show; empty for every namespace. */
+  namespace: string;
+  /** `missing` shows rows whose status is `missing` or `not-readable`; `all` shows every row. */
+  status: 'all' | 'failing' | 'missing' | 'ready';
+}
+
+/** The filter that shows every row. */
+export const NO_COMPOSITE_ROW_FILTER: CompositeRowFilter = { query: '', kind: '', namespace: '', status: 'all' };
+
+/** The statuses one chip of the header filters by: `all` is the absence of a status filter. */
+export type CompositeRowFilterStatus = Exclude<CompositeRowFilter['status'], 'all'>;
+
+/** Whether a row's status is the one a status filter selects. */
+const STATUS_MATCHERS: Record<CompositeRowFilter['status'], (status: NodeStatus) => boolean> = {
+  all: () => true,
+  failing: (status) => status === 'failing',
+  missing: (status) => status === 'missing' || status === 'not-readable',
+  ready: (status) => status === 'ready',
+};
+
+/**
+ * The rows a filter shows, in the order they were given: a row matches when
+ * its status, kind and namespace are the selected ones and its `name`,
+ * `namespace`, `kind` or `reason` contains the query, trimmed and without
+ * regard to case. The input is not mutated.
+ */
+export function filterCompositeRows(rows: readonly CompositeResourceRow[], filter: CompositeRowFilter): CompositeResourceRow[] {
+  const query = filter.query.trim().toLowerCase();
+  const matchesStatus = STATUS_MATCHERS[filter.status];
+  return rows.filter(
+    (row) =>
+      matchesStatus(row.status) &&
+      (filter.kind === '' || row.kind === filter.kind) &&
+      (filter.namespace === '' || row.namespace === filter.namespace) &&
+      (query === '' || [row.name, row.namespace, row.kind, row.reason ?? ''].some((field) => field.toLowerCase().includes(query)))
+  );
+}
+
+/**
+ * The filter after one status chip of the header was clicked: the chip's
+ * status, or `'all'` when that chip was already the active status filter.
+ */
+export function toggleCompositeRowStatus(filter: CompositeRowFilter, status: CompositeRowFilterStatus): CompositeRowFilter {
+  return { ...filter, status: filter.status === status ? 'all' : status };
+}
+
+/** Whether a filter hides any row: whether anything other than `NO_COMPOSITE_ROW_FILTER` is selected. */
+export function isCompositeRowFilterActive(filter: CompositeRowFilter): boolean {
+  return filter.query.trim() !== '' || filter.kind !== '' || filter.namespace !== '' || filter.status !== 'all';
+}
+
+/**
+ * The distinct non-empty values, sorted in code point order so the result
+ * does not depend on a locale: the options of the kind and namespace lists.
+ */
+export function distinctSorted(values: readonly string[]): string[] {
+  return [...new Set(values.filter((value) => value !== ''))].sort(compareText);
 }

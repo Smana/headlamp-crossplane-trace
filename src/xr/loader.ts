@@ -4,7 +4,7 @@ import { rollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject, TraceNode } from '../trace/types';
 import { describeError } from './headlamp';
 import type { ClusterReader } from './headlamp';
-import { compositeRow, type CompositeRow } from './rows';
+import { compositeRow, type CompositeResourceRow } from './rows';
 
 /**
  * Loads what the composite resource list needs from the cluster, through a
@@ -142,7 +142,7 @@ function emptySnapshot(notices: string[]): ClusterSnapshot {
  *
  * Pure: nothing is mutated and no React or Headlamp code is involved.
  */
-export function compositeRows(snapshot: ClusterSnapshot | null): CompositeRow[] {
+export function compositeRows(snapshot: ClusterSnapshot | null): CompositeResourceRow[] {
   if (!snapshot) {
     return [];
   }
