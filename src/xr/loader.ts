@@ -1,8 +1,10 @@
-import { nodeId } from '../trace/build';
+import { buildTrace, nodeId } from '../trace/build';
 import { discoverCompositeKinds, splitApiVersion } from '../trace/discover';
-import type { K8sEvent, K8sObject } from '../trace/types';
+import { rollup } from '../trace/rollup';
+import type { K8sEvent, K8sObject, TraceNode } from '../trace/types';
 import { describeError } from './headlamp';
 import type { ClusterReader } from './headlamp';
+import { compositeRow, type CompositeRow } from './rows';
 
 /**
  * Loads what the composite resource list needs from the cluster, through a
@@ -122,4 +124,34 @@ export async function loadSnapshot(reader: ClusterReader): Promise<ClusterSnapsh
 
 function emptySnapshot(notices: string[]): ClusterSnapshot {
   return { composites: [], objects: [], events: [], unreadableIds: new Set(), notices };
+}
+
+/**
+ * The rows of the composite resource list: one per composite of the snapshot,
+ * each from the composite's own `Ready` and `Synced` conditions.
+ *
+ * A composite whose own object is healthy (`Ready=True`) is `ready`, whether
+ * or not the composed resources it references were fetched, and a composite
+ * whose own object is failing is `failing`, with the reason and message of its
+ * failing condition (or of its latest `Warning` event). One that is still
+ * being created, `Ready` being `Unknown`, is `unknown`.
+ *
+ * Only the composite's own node is rolled up, so a row never reports a
+ * composed resource as `missing` because the list did not load it. Which
+ * composed resource is not ready is what the trace page and the map show.
+ *
+ * Pure: nothing is mutated and no React or Headlamp code is involved.
+ */
+export function compositeRows(snapshot: ClusterSnapshot | null): CompositeRow[] {
+  if (!snapshot) {
+    return [];
+  }
+  return snapshot.composites.map((composite) => compositeRow(rollup(ownNode(composite, snapshot.events))));
+}
+
+/** The composite's own node, with the events about it and without its composed resources. */
+function ownNode(composite: K8sObject, events: K8sEvent[]): TraceNode {
+  // The composite is the only object in the set, so the tree is its node and a
+  // placeholder per reference; only the node is kept.
+  return { ...buildTrace(composite, [composite], events), children: [] };
 }
