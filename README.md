@@ -21,21 +21,21 @@ same bundle works with any Crossplane v2 installation and any composition.
 
 ## Screenshots
 
-### Composite Resource List (failing & missing sorted first)
+### Composite Resource List in Headlamp (live Crossplane v2 cluster)
 
-![Composite Resource List](docs/images/xr-list.png)
+![Composite Resource List in Headlamp](docs/images/headlamp-xr-list.png)
 
-### Trace Page — Deepest Failing Managed Resource
+### Live Trace Page in Headlamp
+
+![Live Trace Page in Headlamp](docs/images/headlamp-trace-live.png)
+
+### Trace Page — Deepest Failing Managed Resource & Warning Events
 
 ![Trace Page — Failing Managed Resource](docs/images/trace-failing.png)
 
-### Trace Page — Missing Reference Preserved
+### Crossplane Resource Topology (Headlamp Map Source)
 
-![Trace Page — Missing Reference](docs/images/trace-missing.png)
-
-### Headlamp Map Source Overview
-
-![Headlamp Map Source Overview](docs/images/map-source.png)
+![Crossplane Resource Topology](docs/images/map-topology.png)
 
 ## Features
 
