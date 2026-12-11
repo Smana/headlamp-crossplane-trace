@@ -52,6 +52,9 @@ function fakeReader(answers: Record<string, K8sObject[] | Error>): ClusterReader
   const requests: string[] = [];
   return {
     requests,
+    async get() {
+      throw new Error('the composite resource list does not read single objects');
+    },
     async list(group, version, kind) {
       const key = `${group}/${version}/${kind}`;
       requests.push(key);

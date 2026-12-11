@@ -4,7 +4,12 @@ A Headlamp plugin for Crossplane v2 that answers one question: why is this compo
 
 ## Status
 
-This repository is at the scaffold stage. The plugin entrypoint, the toolchain and three fixture scenarios are in place; the trace builder, the composite resource UI and the map source are still to come. `AGENTS.md` describes the intended layout.
+The plugin registers a `Crossplane` sidebar entry with two pages:
+
+- the composite resource list at `/crossplane`, failing resources first, each row naming its deepest failing leaf;
+- the trace page at `/crossplane/trace/:group/:version/:kind/:namespace/:name`, which shows the composite's rolled-up trace: a banner naming the deepest resource that is not Ready and a tree of every composed resource, with `Ready`/`Synced`, Warning events, and missing or unreadable resources kept in view.
+
+Both are generic over any Crossplane v2 `CompositeResourceDefinition` and composition, and both have fixture-backed Storybook stories. The Headlamp map source is still to come.
 
 ## Development
 

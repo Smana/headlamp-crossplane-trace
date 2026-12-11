@@ -9,7 +9,7 @@ import { statusSeverity } from '../trace/rollup';
  * Pure: no React or Headlamp code is involved.
  */
 
-/** The route of the trace view. Slice 4b replaces the placeholder page at this path. */
+/** The route of the trace view, whose page is in `./trace`. */
 export const TRACE_ROUTE = '/crossplane/trace/:group/:version/:kind/:namespace/:name';
 
 /** One composite resource in the list. */

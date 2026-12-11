@@ -12,7 +12,8 @@ import { compositeRow, sortCompositeRows, traceRoute, type CompositeRow } from '
  * `CompositeResourceListView` is the presentational part: it renders rows
  * without a cluster, so Storybook and tests use it directly.
  * `CompositeResourceList` is the live wrapper for Headlamp: it loads the rows
- * through Headlamp's `ApiProxy` and navigates to the trace route.
+ * through Headlamp's `ApiProxy` and navigates to the trace route, whose page
+ * is in `./trace`.
  */
 
 export interface CompositeResourceListViewProps {
@@ -120,7 +121,8 @@ function RowCells({ row }: { row: CompositeRow }) {
   );
 }
 
-function StatusChip({ status }: { status: NodeStatus }) {
+/** A status badge whose solid background and white text read the same in light and dark themes. */
+export function StatusChip({ status }: { status: NodeStatus }) {
   return <span style={{ ...styles.chip, ...CHIP_COLORS[status] }}>{status}</span>;
 }
 
