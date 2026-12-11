@@ -36,19 +36,28 @@ export default defineConfig({
       external: Object.keys(PLUGIN_LIB_GLOBALS),
       output: {
         globals: PLUGIN_LIB_GLOBALS,
-        // Headlamp's loader runs `main.js` as a CommonJS-style module and calls
-        // `initialize` on what it exported, on the default export directly or
-        // on an instance of it. Hand it all three without running anything
-        // twice: constructing the plugin does nothing, `initialize` registers.
+        // Headlamp's loaders run `main.js` two ways, and the plugin must
+        // register with each without running anything twice: constructing the
+        // plugin does nothing, `initialize` registers, once per plugin library.
+        //  - As a CommonJS-style module: it gets the plugin on `module.exports`
+        //    and calls `initialize` on the default export or on an instance.
+        //  - As a plain browser script (`module` undefined), as Headlamp does
+        //    from v0.45: nothing calls into the bundle afterwards, so the
+        //    bundle registers itself while it is evaluated, with Headlamp's
+        //    library from the `pluginLib` global.
         footer: `
 ;(function (entry) {
   var initialize = typeof entry === 'function' ? entry : entry.default;
   function CrossplaneTracePlugin() {}
   CrossplaneTracePlugin.initialize = initialize;
   CrossplaneTracePlugin.prototype.initialize = initialize;
-  if (typeof module === 'object' && module !== null && module.exports) {
+  var commonJS = typeof module === 'object' && module !== null && !!module.exports;
+  if (commonJS) {
     module.exports.default = CrossplaneTracePlugin;
     module.exports.initialize = initialize;
+  }
+  if (!commonJS && typeof pluginLib !== 'undefined' && typeof pluginLib.registerSidebarEntry === 'function') {
+    initialize();
   }
 })(${GLOBAL_NAME});`,
       },
