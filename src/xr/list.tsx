@@ -73,8 +73,14 @@ function CompositeResourceListRow({
   row: CompositeRow;
   onSelect?: (row: CompositeRow) => void;
 }) {
+  // Without a selection handler the row is still a table row: cells placed
+  // directly in the body would render as one line instead of one row each.
   if (!onSelect) {
-    return <RowCells row={row} />;
+    return (
+      <tr>
+        <RowCells row={row} />
+      </tr>
+    );
   }
   const activate = () => onSelect(row);
   return (
