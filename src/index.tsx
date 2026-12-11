@@ -1,3 +1,4 @@
+import { registerCrossplaneMapSource } from './map/source';
 import { CompositeResourceList } from './xr/list';
 import { headlampPluginLib, registerPlugin } from './xr/headlamp';
 import { TracePage } from './xr/trace';
@@ -7,8 +8,9 @@ import { TracePage } from './xr/trace';
  * own library as `globalThis.pluginLib`, and calls `initialize()` once.
  *
  * It registers the `Crossplane` sidebar entry, the composite resource list at
- * `/crossplane`, and the trace page at
- * `/crossplane/trace/:group/:version/:kind/:namespace/:name`.
+ * `/crossplane`, the trace page at
+ * `/crossplane/trace/:group/:version/:kind/:namespace/:name`, and the map
+ * source that draws every composite resource on Headlamp's map.
  */
 export default function initialize(): void {
   const lib = headlampPluginLib();
@@ -21,4 +23,6 @@ export default function initialize(): void {
     // React Router v5 passes the route's `match` to the component.
     trace: (props) => <TracePage lib={lib} match={props.match} />,
   });
+  // A Headlamp without `registerMapSource` gets no map source, and keeps the pages.
+  registerCrossplaneMapSource(lib);
 }

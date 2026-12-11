@@ -1,32 +1,40 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, describe, expect, it } from 'vitest';
 import initialize from './index';
+import type { CrossplaneMapLib } from './map/source';
+import { MAP_SOURCE_NAME } from './map/source';
+import type { CrossplaneMapSource } from './map/source';
 import type { HeadlampPluginLib, HeadlampRoute, HeadlampSidebarEntry } from './xr/headlamp';
 import { TracePage } from './xr/trace';
 
-const global = globalThis as { pluginLib?: Partial<HeadlampPluginLib> };
+const global = globalThis as { pluginLib?: Partial<HeadlampPluginLib & CrossplaneMapLib> };
 const saved = global.pluginLib;
 
 afterAll(() => {
   global.pluginLib = saved;
 });
 
-/** A Headlamp library that records what is registered and answers no cluster request. */
-function fakeHeadlamp() {
+/**
+ * A Headlamp library that records what is registered and answers no cluster
+ * request. It offers `registerMapSource` only in Headlamp versions that have it.
+ */
+function fakeHeadlamp(options: { withMap?: boolean } = {}) {
   const sidebar: HeadlampSidebarEntry[] = [];
   const routes: HeadlampRoute[] = [];
+  const mapSources: CrossplaneMapSource[] = [];
   const lib: HeadlampPluginLib = {
     registerSidebarEntry: (entry) => sidebar.push(entry),
     registerRoute: (route) => routes.push(route),
     ApiProxy: { request: async () => ({ items: [] }) },
+    ...(options.withMap ? { registerMapSource: (source: CrossplaneMapSource) => mapSources.push(source) } : {}),
   };
   global.pluginLib = lib;
-  return { lib, sidebar, routes };
+  return { lib, sidebar, routes, mapSources };
 }
 
 describe('initialize', () => {
-  it('registers the Crossplane sidebar entry, the list route and the trace route inside Headlamp', () => {
-    const headlamp = fakeHeadlamp();
+  it('registers the Crossplane sidebar entry, the list route, the trace route and the map source inside Headlamp', () => {
+    const headlamp = fakeHeadlamp({ withMap: true });
     initialize();
 
     expect(headlamp.sidebar.map((entry) => entry.label)).toEqual(['Crossplane']);
@@ -35,6 +43,16 @@ describe('initialize', () => {
       '/crossplane/trace/:group/:version/:kind/:namespace/:name',
     ]);
     expect(typeof headlamp.routes[0].component).toBe('function');
+    expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
+    expect(typeof headlamp.mapSources[0].load).toBe('function');
+  });
+
+  it('still registers the sidebar entry and the routes in a Headlamp without registerMapSource', () => {
+    const headlamp = fakeHeadlamp();
+    initialize();
+
+    expect(headlamp.sidebar).toHaveLength(1);
+    expect(headlamp.routes).toHaveLength(2);
   });
 
   it('does nothing outside Headlamp', () => {

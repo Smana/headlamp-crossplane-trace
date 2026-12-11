@@ -10,17 +10,19 @@
 - `src/map/`: the Headlamp map source built from a trace.
 - `fixtures/`: cluster object sets (`healthy`, `failing-managed`, `missing-ref`) used by unit tests and stories.
 - `.storybook/`: Storybook configuration and stories.
+- `vite.plugin.config.ts`: the `npm run build` config that bundles `src/index.tsx` into `dist/main.js`, the file Headlamp loads.
 
 ## Checks
 
-Run all four before pushing; CI and the sandbox checks run the same ones:
+Run all five before pushing; CI and the sandbox checks run the first four:
 
 ```sh
 npm ci
 npm run tsc             # typecheck, no emit
 npm run lint            # ESLint, zero warnings allowed
-npm run test            # Vitest, includes a smoke test over fixtures/*.json
+npm run test            # Vitest, includes a smoke test over fixtures/*.json and a load test of the bundle
 npm run storybook-build # static Storybook in storybook-static/
+npm run build           # Headlamp plugin bundle in dist/main.js
 ```
 
 Node is pinned in `mise.toml`; `mise install` sets it up.
