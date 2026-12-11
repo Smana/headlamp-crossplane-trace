@@ -8,6 +8,7 @@ import {
   headlampPluginLib,
   LIST_PATH,
   registerPlugin,
+  SIDEBAR_ICON,
   SIDEBAR_NAME,
   traceRouteParams,
   type HeadlampApiProxy,
@@ -234,7 +235,10 @@ describe('registerPlugin', () => {
       { list, trace }
     );
 
-    expect(sidebar).toEqual([{ parent: null, name: SIDEBAR_NAME, label: 'Crossplane', url: LIST_PATH, useClusterURL: true }]);
+    expect(sidebar).toEqual([
+      { parent: null, name: SIDEBAR_NAME, label: 'Crossplane', url: LIST_PATH, useClusterURL: true, icon: SIDEBAR_ICON },
+    ]);
+    expect(SIDEBAR_ICON).toBe('mdi:sitemap-outline');
     expect(routes.map((route) => [route.path, route.sidebar, route.component])).toEqual([
       ['/crossplane', 'crossplane', list],
       ['/crossplane/trace/:group/:version/:kind/:namespace/:name', 'crossplane', trace],

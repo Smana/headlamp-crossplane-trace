@@ -4,7 +4,7 @@ import initialize from './index';
 import type { CrossplaneMapLib } from './map/source';
 import { MAP_SOURCE_NAME } from './map/source';
 import type { CrossplaneMapSource } from './map/source';
-import type { HeadlampPluginLib, HeadlampRoute, HeadlampSidebarEntry } from './xr/headlamp';
+import { SIDEBAR_ICON, type HeadlampPluginLib, type HeadlampRoute, type HeadlampSidebarEntry } from './xr/headlamp';
 import { TracePage } from './xr/trace';
 
 const global = globalThis as { pluginLib?: Partial<HeadlampPluginLib & CrossplaneMapLib> };
@@ -38,6 +38,7 @@ describe('initialize', () => {
     initialize();
 
     expect(headlamp.sidebar.map((entry) => entry.label)).toEqual(['Crossplane']);
+    expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([SIDEBAR_ICON]);
     expect(headlamp.routes.map((route) => route.path)).toEqual([
       '/crossplane',
       '/crossplane/trace/:group/:version/:kind/:namespace/:name',

@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'vite';
 import packageJson from '../package.json';
 import { MAP_SOURCE_NAME, type CrossplaneMapSource } from './map/source';
-import { SIDEBAR_NAME, type HeadlampRoute, type HeadlampSidebarEntry } from './xr/headlamp';
+import { SIDEBAR_ICON, SIDEBAR_NAME, type HeadlampRoute, type HeadlampSidebarEntry } from './xr/headlamp';
 import { TRACE_ROUTE } from './xr/rows';
 
 /**
@@ -126,6 +126,7 @@ function loadAsBrowserScript(source: string, pluginLib: unknown) {
 
 function expectRegisteredOnce(headlamp: Headlamp) {
   expect(headlamp.sidebar.map((entry) => entry.label)).toEqual(['Crossplane']);
+  expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([SIDEBAR_ICON]);
   expect(headlamp.routes.map((route) => route.path)).toEqual(['/crossplane', TRACE_ROUTE]);
   expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
 }
