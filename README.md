@@ -19,6 +19,24 @@ The plugin is **100% generic**. It ships no knowledge of any platform: it discov
 `spec.crossplane.resourceRefs` and `metadata.ownerReferences` tree your compositions produce. The
 same bundle works with any Crossplane v2 installation and any composition.
 
+## Screenshots
+
+### Composite Resource List (failing & missing sorted first)
+
+![Composite Resource List](docs/images/xr-list.png)
+
+### Trace Page — Deepest Failing Managed Resource
+
+![Trace Page — Failing Managed Resource](docs/images/trace-failing.png)
+
+### Trace Page — Missing Reference Preserved
+
+![Trace Page — Missing Reference](docs/images/trace-missing.png)
+
+### Headlamp Map Source Overview
+
+![Headlamp Map Source Overview](docs/images/map-source.png)
+
 ## Features
 
 - **Composite resource list** (`/crossplane`), with one row for every composite resource of every
