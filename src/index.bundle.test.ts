@@ -6,21 +6,35 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'vite';
+import packageJson from '../package.json';
 import { MAP_SOURCE_NAME, type CrossplaneMapSource } from './map/source';
 import { SIDEBAR_NAME, type HeadlampRoute, type HeadlampSidebarEntry } from './xr/headlamp';
 import { TRACE_ROUTE } from './xr/rows';
 
 /**
- * Loads the bundle `npm run build` writes the ways Headlamp's loader runs a
- * plugin's `main.js`, and checks that each way registers the plugin once.
+ * Builds `dist/` with the config `npm run build` uses: it loads `main.js` the
+ * ways Headlamp's loader runs a plugin's bundle and checks that each way
+ * registers the plugin once, and it reads `package.json` the way Headlamp does
+ * before it runs the bundle.
  */
 
-/** Builds the bundle with the config `npm run build` uses, and returns its text. */
-async function buildBundle(): Promise<string> {
+/** What `npm run build` writes, by file name. */
+interface Dist {
+  /** `main.js`: the bundle. */
+  main: string;
+  /** `package.json`: the manifest Headlamp reads. */
+  manifest: string;
+}
+
+/** Builds with the config `npm run build` uses, and returns the text of each file it wrote. */
+async function buildDist(): Promise<Dist> {
   const outDir = mkdtempSync(join(tmpdir(), 'headlamp-crossplane-trace-'));
   try {
     await build({ configFile: 'vite.plugin.config.ts', logLevel: 'silent', build: { outDir, emptyOutDir: true } });
-    return readFileSync(join(outDir, 'main.js'), 'utf8');
+    return {
+      main: readFileSync(join(outDir, 'main.js'), 'utf8'),
+      manifest: readFileSync(join(outDir, 'package.json'), 'utf8'),
+    };
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
@@ -121,26 +135,28 @@ function render(component: HeadlampRoute['component'], props: { match?: { params
   return renderToStaticMarkup(React.createElement(component, props));
 }
 
-describe('dist/main.js', () => {
-  let source = '';
+/** What `npm run build` wrote, shared by the tests below so that it is built once. */
+let dist: Dist = { main: '', manifest: '' };
 
-  beforeAll(async () => {
-    source = await buildBundle();
-  }, 30_000);
+beforeAll(async () => {
+  dist = await buildDist();
+}, 30_000);
+
+describe('dist/main.js', () => {
 
   it('is one script that takes React from pluginLib and requires nothing', () => {
-    expect(source).toMatch(/^var headlampCrossplaneTrace = /);
-    expect(source).toContain('pluginLib.React');
+    expect(dist.main).toMatch(/^var headlampCrossplaneTrace = /);
+    expect(dist.main).toContain('pluginLib.React');
     // React is read from `pluginLib.React` itself, never through a `default` it may not have.
-    expect(source).not.toMatch(/pluginLib\.React\.default/);
-    expect(source).not.toMatch(/require\(["']/);
-    expect(source).not.toContain('jsx-runtime');
+    expect(dist.main).not.toMatch(/pluginLib\.React\.default/);
+    expect(dist.main).not.toMatch(/require\(["']/);
+    expect(dist.main).not.toContain('jsx-runtime');
   });
 
   it('registers the sidebar entry, the routes and the map source when Headlamp calls initialize on the default export', () => {
     const headlamp = fakeHeadlamp(rawReact());
     insideHeadlamp(headlamp, () => {
-      loadAsModule(source, headlamp.lib).exports.default?.initialize();
+      loadAsModule(dist.main, headlamp.lib).exports.default?.initialize();
     });
     expectRegisteredOnce(headlamp);
   });
@@ -148,7 +164,7 @@ describe('dist/main.js', () => {
   it('registers them once when Headlamp instantiates the default export first', () => {
     const headlamp = fakeHeadlamp(rawReact());
     insideHeadlamp(headlamp, () => {
-      const Plugin = loadAsModule(source, headlamp.lib).exports.default;
+      const Plugin = loadAsModule(dist.main, headlamp.lib).exports.default;
       if (!Plugin) {
         throw new Error('The bundle exports no default plugin.');
       }
@@ -159,7 +175,7 @@ describe('dist/main.js', () => {
 
   it('registers them once when Headlamp calls initialize after the bundle already registered itself', () => {
     const headlamp = fakeHeadlamp(rawReact());
-    const context = loadAsBrowserScript(source, headlamp.lib);
+    const context = loadAsBrowserScript(dist.main, headlamp.lib);
     expectRegisteredOnce(headlamp);
     // The script leaves its entry function on the global, and calling it again registers nothing more.
     (context.headlampCrossplaneTrace as () => void)();
@@ -169,7 +185,7 @@ describe('dist/main.js', () => {
   it('registers nothing, without throwing, when the page has no library to register with', () => {
     const headlamp = fakeHeadlamp(rawReact());
     const noHeadlamp = { ...headlamp.lib, registerSidebarEntry: undefined, registerRoute: undefined };
-    expect(() => loadAsBrowserScript(source, noHeadlamp)).not.toThrow();
+    expect(() => loadAsBrowserScript(dist.main, noHeadlamp)).not.toThrow();
     expect(headlamp.sidebar).toEqual([]);
     expect(headlamp.routes).toEqual([]);
     expect(headlamp.mapSources).toEqual([]);
@@ -178,7 +194,7 @@ describe('dist/main.js', () => {
   describe.each(REACT_SHAPES)('when a browser loader evaluates it as a script and pluginLib.React is %s', (_, react) => {
     it('registers immediately, with no module and nobody calling initialize', () => {
       const headlamp = fakeHeadlamp(react());
-      const context = loadAsBrowserScript(source, headlamp.lib);
+      const context = loadAsBrowserScript(dist.main, headlamp.lib);
 
       expect(runInNewContext('typeof module', context)).toBe('undefined');
       expectRegisteredOnce(headlamp);
@@ -188,7 +204,7 @@ describe('dist/main.js', () => {
 
     it('renders the list and the trace page it registered', () => {
       const headlamp = fakeHeadlamp(react());
-      loadAsBrowserScript(source, headlamp.lib);
+      loadAsBrowserScript(dist.main, headlamp.lib);
       const [list, trace] = headlamp.routes.map((route) => route.component);
       if (!list || !trace) {
         throw new Error('The bundle registered no list and trace component.');
@@ -202,5 +218,30 @@ describe('dist/main.js', () => {
         render(trace, { match: { params: { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' } } })
       ).toContain('Loading the trace of App demo-app');
     });
+  });
+});
+
+describe('dist/package.json', () => {
+  /** The manifest as Headlamp reads it: parsed, with unknown fields. */
+  function manifest(): Record<string, unknown> {
+    return JSON.parse(dist.manifest) as Record<string, unknown>;
+  }
+
+  it('is a JSON manifest that names the bundle as its entry and describes the package', () => {
+    expect(manifest()).toEqual({
+      name: packageJson.name,
+      version: packageJson.version,
+      description: packageJson.description,
+      license: packageJson.license,
+      main: 'main.js',
+      devDependencies: { '@kinvolk/headlamp-plugin': expect.stringMatching(/^\^\d+\.\d+\.\d+/) },
+    });
+    expect(dist.main).not.toBe('');
+  });
+
+  it('declares the Headlamp plugin package Headlamp checks a plugin against, which the root package.json does not list', () => {
+    expect(manifest().devDependencies).toEqual({ '@kinvolk/headlamp-plugin': '^0.14.0' });
+    expect(packageJson.dependencies).not.toHaveProperty('@kinvolk/headlamp-plugin');
+    expect(packageJson.devDependencies).not.toHaveProperty('@kinvolk/headlamp-plugin');
   });
 });
