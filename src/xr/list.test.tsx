@@ -58,4 +58,16 @@ describe('CompositeResourceListView', () => {
     expect(markup).toContain('Trace App demo-app (healthy) in namespace demo');
     expect(renderToStaticMarkup(<CompositeResourceListView rows={rows} />)).not.toContain('role="link"');
   });
+
+  it('renders one table row per composite resource inside the body when no selection handler is given', () => {
+    const rows = fixtureRows();
+    const markup = renderToStaticMarkup(<CompositeResourceListView rows={rows} />);
+    const body = /<tbody>(.*?)<\/tbody>/s.exec(markup)?.[1];
+
+    expect(body).toBeDefined();
+    expect(body?.match(/<tr>/g) ?? []).toHaveLength(rows.length);
+    // Every cell sits inside a row, none directly in the body.
+    expect(body?.match(/<td\b/g) ?? []).toHaveLength(rows.length * 7);
+    expect(body?.startsWith('<td')).toBe(false);
+  });
 });
