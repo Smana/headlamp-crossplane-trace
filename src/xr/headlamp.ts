@@ -23,6 +23,8 @@ export interface HeadlampSidebarEntry {
   url: string;
   /** Whether Headlamp adds the current cluster to `url`. */
   useClusterURL?: boolean;
+  /** An Iconify icon name, shown beside `label`. Omitted, Headlamp shows the label without an icon. */
+  icon?: string;
 }
 
 /** The props React Router v5 passes to a route component: `match.params` holds the route's parameters. */
@@ -78,6 +80,9 @@ export interface HeadlampPluginLib {
 /** The sidebar entry the plugin registers. */
 export const SIDEBAR_NAME = 'crossplane';
 
+/** The Iconify icon of the `Crossplane` sidebar entry: a sitemap, for composites and their composed resources. */
+export const SIDEBAR_ICON = 'mdi:sitemap-outline';
+
 /** The in-app path of the composite resource list. */
 export const LIST_PATH = '/crossplane';
 
@@ -112,6 +117,7 @@ export function registerPlugin(
     label: 'Crossplane',
     url: LIST_PATH,
     useClusterURL: true,
+    icon: SIDEBAR_ICON,
   });
   lib.registerRoute({ path: LIST_PATH, exact: true, sidebar: SIDEBAR_NAME, component: pages.list });
   lib.registerRoute({ path: TRACE_ROUTE, sidebar: SIDEBAR_NAME, component: pages.trace });
