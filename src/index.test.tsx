@@ -4,7 +4,15 @@ import initialize from './index';
 import type { CrossplaneMapLib } from './map/source';
 import { MAP_SOURCE_NAME } from './map/source';
 import type { CrossplaneMapSource } from './map/source';
-import { SIDEBAR_ICON, type HeadlampPluginLib, type HeadlampRoute, type HeadlampSidebarEntry } from './xr/headlamp';
+import {
+  FALLBACK_SIDEBAR_ICON,
+  SIDEBAR_ICON,
+  SIDEBAR_ICON_DATA,
+  type HeadlampIconifyIconData,
+  type HeadlampPluginLib,
+  type HeadlampRoute,
+  type HeadlampSidebarEntry,
+} from './xr/headlamp';
 import { TracePage } from './xr/trace';
 
 const global = globalThis as { pluginLib?: Partial<HeadlampPluginLib & CrossplaneMapLib> };
@@ -16,36 +24,65 @@ afterAll(() => {
 
 /**
  * A Headlamp library that records what is registered and answers no cluster
- * request. It offers `registerMapSource` only in Headlamp versions that have it.
+ * request. It offers `registerMapSource` only in Headlamp versions that have
+ * it, and `Iconify.addIcon` only when `iconify` asks for it.
  */
-function fakeHeadlamp(options: { withMap?: boolean } = {}) {
+function fakeHeadlamp(options: { withMap?: boolean; iconify?: 'addIcon' | 'no-addIcon' } = {}) {
   const sidebar: HeadlampSidebarEntry[] = [];
   const routes: HeadlampRoute[] = [];
   const mapSources: CrossplaneMapSource[] = [];
+  const icons: [name: string, data: HeadlampIconifyIconData][] = [];
   const lib: HeadlampPluginLib = {
     registerSidebarEntry: (entry) => sidebar.push(entry),
     registerRoute: (route) => routes.push(route),
     ApiProxy: { request: async () => ({ items: [] }) },
     ...(options.withMap ? { registerMapSource: (source: CrossplaneMapSource) => mapSources.push(source) } : {}),
+    ...(options.iconify === 'addIcon'
+      ? {
+          Iconify: {
+            addIcon: (name: string, data: HeadlampIconifyIconData) => {
+              icons.push([name, data]);
+              return true;
+            },
+          },
+        }
+      : options.iconify === 'no-addIcon'
+        ? { Iconify: {} }
+        : {}),
   };
   global.pluginLib = lib;
-  return { lib, sidebar, routes, mapSources };
+  return { lib, sidebar, routes, mapSources, icons };
 }
 
+const ROUTES = ['/crossplane', '/crossplane/trace/:group/:version/:kind/:namespace/:name'];
+
 describe('initialize', () => {
-  it('registers the Crossplane sidebar entry, the list route, the trace route and the map source inside Headlamp', () => {
-    const headlamp = fakeHeadlamp({ withMap: true });
+  it('registers the Crossplane logo, and names it as the sidebar icon, with the list route, the trace route and the map source', () => {
+    const headlamp = fakeHeadlamp({ withMap: true, iconify: 'addIcon' });
     initialize();
 
-    expect(headlamp.sidebar.map((entry) => entry.label)).toEqual(['Crossplane']);
-    expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([SIDEBAR_ICON]);
-    expect(headlamp.routes.map((route) => route.path)).toEqual([
-      '/crossplane',
-      '/crossplane/trace/:group/:version/:kind/:namespace/:name',
-    ]);
+    expect(headlamp.icons).toEqual([[SIDEBAR_ICON, SIDEBAR_ICON_DATA]]);
+    expect(headlamp.icons[0][1]).toMatchObject({ width: 900, height: 900 });
+    expect(headlamp.icons[0][1].body).toContain('fill="currentColor"');
+    expect(headlamp.sidebar.map((entry) => [entry.label, entry.icon])).toEqual([['Crossplane', 'crossplane:logo']]);
+    expect(headlamp.routes.map((route) => route.path)).toEqual(ROUTES);
     expect(typeof headlamp.routes[0].component).toBe('function');
     expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
     expect(typeof headlamp.mapSources[0].load).toBe('function');
+  });
+
+  it('names the fallback icon, and registers no icon, in a Headlamp without Iconify.addIcon', () => {
+    const withoutIconify = fakeHeadlamp();
+    initialize();
+    const withoutAddIcon = fakeHeadlamp({ iconify: 'no-addIcon' });
+    initialize();
+
+    for (const headlamp of [withoutIconify, withoutAddIcon]) {
+      expect(headlamp.icons).toEqual([]);
+      expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([FALLBACK_SIDEBAR_ICON]);
+      expect(FALLBACK_SIDEBAR_ICON).toBe('mdi:sitemap-outline');
+      expect(headlamp.routes.map((route) => route.path)).toEqual(ROUTES);
+    }
   });
 
   it('still registers the sidebar entry and the routes in a Headlamp without registerMapSource', () => {

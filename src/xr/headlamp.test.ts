@@ -4,14 +4,17 @@ import {
   currentCluster,
   describeError,
   httpStatus,
+  FALLBACK_SIDEBAR_ICON,
   headlampClusterReader,
   headlampPluginLib,
   LIST_PATH,
   registerPlugin,
   SIDEBAR_ICON,
+  SIDEBAR_ICON_DATA,
   SIDEBAR_NAME,
   traceRouteParams,
   type HeadlampApiProxy,
+  type HeadlampIconifyIconData,
   type HeadlampRoute,
   type HeadlampSidebarEntry,
 } from './headlamp';
@@ -247,26 +250,76 @@ describe('headlampPluginLib', () => {
 });
 
 describe('registerPlugin', () => {
-  it('registers the Crossplane sidebar entry, the list route and the trace route', () => {
+  /** A library that records the sidebar entry and the routes, and `addIcon` only when `iconify` asks for it. */
+  function fakeLib(iconify: 'addIcon' | 'no-addIcon' | 'undefined' = 'no-addIcon') {
     const sidebar: HeadlampSidebarEntry[] = [];
     const routes: HeadlampRoute[] = [];
-    const list = () => null;
-    const trace = () => null;
-    registerPlugin(
-      {
-        registerSidebarEntry: (entry) => sidebar.push(entry),
-        registerRoute: (route) => routes.push(route),
-      },
-      { list, trace }
-    );
+    const icons: [name: string, data: HeadlampIconifyIconData][] = [];
+    const lib: Parameters<typeof registerPlugin>[0] = {
+      registerSidebarEntry: (entry) => sidebar.push(entry),
+      registerRoute: (route) => routes.push(route),
+    };
+    if (iconify === 'addIcon') {
+      lib.Iconify = {
+        addIcon: (name, data) => {
+          icons.push([name, data]);
+          return true;
+        },
+      };
+    } else if (iconify === 'no-addIcon') {
+      lib.Iconify = {};
+    }
+    return { lib, sidebar, routes, icons };
+  }
 
-    expect(sidebar).toEqual([
+  const list = () => null;
+  const trace = () => null;
+  const ROUTES: [path: string, sidebar: string, component: typeof list][] = [
+    ['/crossplane', 'crossplane', list],
+    ['/crossplane/trace/:group/:version/:kind/:namespace/:name', 'crossplane', trace],
+  ];
+
+  it('registers the Crossplane logo with Iconify and names it as the icon of the Crossplane sidebar entry', () => {
+    const headlamp = fakeLib('addIcon');
+    registerPlugin(headlamp.lib, { list, trace });
+
+    expect(headlamp.icons).toEqual([[SIDEBAR_ICON, SIDEBAR_ICON_DATA]]);
+    expect(SIDEBAR_ICON).toBe('crossplane:logo');
+    expect(headlamp.sidebar).toEqual([
       { parent: null, name: SIDEBAR_NAME, label: 'Crossplane', url: LIST_PATH, useClusterURL: true, icon: SIDEBAR_ICON },
     ]);
-    expect(SIDEBAR_ICON).toBe('mdi:sitemap-outline');
-    expect(routes.map((route) => [route.path, route.sidebar, route.component])).toEqual([
-      ['/crossplane', 'crossplane', list],
-      ['/crossplane/trace/:group/:version/:kind/:namespace/:name', 'crossplane', trace],
+    expect(headlamp.routes.map((route) => [route.path, route.sidebar, route.component])).toEqual(ROUTES);
+  });
+
+  it.each([
+    ['no Iconify', 'undefined'],
+    ['an Iconify without addIcon', 'no-addIcon'],
+  ] as const)('names the fallback icon, and registers no icon, when Headlamp has %s', (_, iconify) => {
+    const headlamp = fakeLib(iconify);
+    registerPlugin(headlamp.lib, { list, trace });
+
+    expect(headlamp.icons).toEqual([]);
+    expect(headlamp.sidebar).toEqual([
+      {
+        parent: null,
+        name: SIDEBAR_NAME,
+        label: 'Crossplane',
+        url: LIST_PATH,
+        useClusterURL: true,
+        icon: FALLBACK_SIDEBAR_ICON,
+      },
     ]);
+    expect(FALLBACK_SIDEBAR_ICON).toBe('mdi:sitemap-outline');
+    expect(headlamp.routes.map((route) => [route.path, route.sidebar, route.component])).toEqual(ROUTES);
+  });
+});
+
+describe('the Crossplane icon data', () => {
+  it('is the CNCF Crossplane logo: a 900 by 900 icon of the four paths of crossplane-icon-black.svg, filled with currentColor', () => {
+    expect(SIDEBAR_ICON_DATA.width).toBe(900);
+    expect(SIDEBAR_ICON_DATA.height).toBe(900);
+    expect(SIDEBAR_ICON_DATA.body).toMatch(/^<g fill="currentColor">(<path d="[^"]*"\/>){4}<\/g>$/);
+    // Not a fixed colour: the logo follows the sidebar's text colour, in light and dark themes.
+    expect(SIDEBAR_ICON_DATA.body).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   });
 });

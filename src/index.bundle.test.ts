@@ -8,7 +8,15 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'vite';
 import packageJson from '../package.json';
 import { MAP_SOURCE_NAME, type CrossplaneMapSource } from './map/source';
-import { SIDEBAR_ICON, SIDEBAR_NAME, type HeadlampRoute, type HeadlampSidebarEntry } from './xr/headlamp';
+import {
+  FALLBACK_SIDEBAR_ICON,
+  SIDEBAR_ICON,
+  SIDEBAR_ICON_DATA,
+  SIDEBAR_NAME,
+  type HeadlampIconifyIconData,
+  type HeadlampRoute,
+  type HeadlampSidebarEntry,
+} from './xr/headlamp';
 import { TRACE_ROUTE } from './xr/rows';
 
 /**
@@ -43,20 +51,35 @@ async function buildDist(): Promise<Dist> {
 /**
  * A Headlamp library that records what is registered and answers no cluster
  * request. Its `React` is the one the test hands it, as Headlamp hands a
- * plugin its own copy.
+ * plugin its own copy. It has `Iconify.addIcon` only when `iconify` asks for
+ * it: a Headlamp without it gets the fallback sidebar icon.
  */
-function fakeHeadlamp(react: ReactNamespace) {
+function fakeHeadlamp(react: ReactNamespace, options: { iconify?: 'addIcon' | 'no-addIcon' } = {}) {
   const sidebar: HeadlampSidebarEntry[] = [];
   const routes: HeadlampRoute[] = [];
   const mapSources: CrossplaneMapSource[] = [];
+  const icons: [name: string, data: HeadlampIconifyIconData][] = [];
+  const withAddIcon = options.iconify === 'addIcon';
   const lib = {
     registerSidebarEntry: (entry: HeadlampSidebarEntry) => sidebar.push(entry),
     registerRoute: (route: HeadlampRoute) => routes.push(route),
     registerMapSource: (source: CrossplaneMapSource) => mapSources.push(source),
     ApiProxy: { request: async () => ({ items: [] }) },
     React: react,
+    ...(withAddIcon
+      ? {
+          Iconify: {
+            addIcon: (name: string, data: HeadlampIconifyIconData) => {
+              icons.push([name, data]);
+              return true;
+            },
+          },
+        }
+      : options.iconify === 'no-addIcon'
+        ? { Iconify: {} }
+        : {}),
   };
-  return { lib, sidebar, routes, mapSources };
+  return { lib, sidebar, routes, mapSources, icons, withAddIcon };
 }
 
 /** A `pluginLib.React`: the React object Headlamp's build exposes, whatever its shape. */
@@ -126,7 +149,9 @@ function loadAsBrowserScript(source: string, pluginLib: unknown) {
 
 function expectRegisteredOnce(headlamp: Headlamp) {
   expect(headlamp.sidebar.map((entry) => entry.label)).toEqual(['Crossplane']);
-  expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([SIDEBAR_ICON]);
+  // The Crossplane logo where the library offered `Iconify.addIcon`, the fallback icon where it did not.
+  expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([headlamp.withAddIcon ? SIDEBAR_ICON : FALLBACK_SIDEBAR_ICON]);
+  expect(headlamp.icons).toEqual(headlamp.withAddIcon ? [[SIDEBAR_ICON, SIDEBAR_ICON_DATA]] : []);
   expect(headlamp.routes.map((route) => route.path)).toEqual(['/crossplane', TRACE_ROUTE]);
   expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
 }
@@ -190,6 +215,39 @@ describe('dist/main.js', () => {
     expect(headlamp.sidebar).toEqual([]);
     expect(headlamp.routes).toEqual([]);
     expect(headlamp.mapSources).toEqual([]);
+  });
+
+  it('carries the Crossplane logo in the bundle: it registers it with Iconify.addIcon, and nothing is fetched for it', () => {
+    const headlamp = fakeHeadlamp(rawReact(), { iconify: 'addIcon' });
+    insideHeadlamp(headlamp, () => {
+      loadAsModule(dist.main, headlamp.lib).exports.default?.initialize();
+    });
+
+    // The logo's paths are in the bundle itself: nothing is fetched for the icon.
+    expect(dist.main).toContain(SIDEBAR_ICON);
+    expect(dist.main).toContain('M471.22288,669.71789V790.45608');
+    expect(dist.main).not.toContain('api.iconify.design');
+    expect(headlamp.icons).toEqual([[SIDEBAR_ICON, SIDEBAR_ICON_DATA]]);
+    const [name, data] = headlamp.icons[0];
+    expect(name).toBe('crossplane:logo');
+    expect(data.width).toBe(900);
+    expect(data.height).toBe(900);
+    expect(data.body).toMatch(/^<g fill="currentColor">.*<\/g>$/);
+    expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([SIDEBAR_ICON]);
+  });
+
+  it.each([
+    ['no Iconify', undefined],
+    ['an Iconify without addIcon', 'no-addIcon'],
+  ] as const)('names the fallback icon of a Headlamp with %s, and registers no icon', (_, iconify) => {
+    const headlamp = fakeHeadlamp(rawReact(), { iconify });
+    loadAsBrowserScript(dist.main, headlamp.lib);
+
+    expect(headlamp.icons).toEqual([]);
+    expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([FALLBACK_SIDEBAR_ICON]);
+    expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual(['mdi:sitemap-outline']);
+    expect(headlamp.routes.map((route) => route.path)).toEqual(['/crossplane', TRACE_ROUTE]);
+    expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
   });
 
   describe.each(REACT_SHAPES)('when a browser loader evaluates it as a script and pluginLib.React is %s', (_, react) => {

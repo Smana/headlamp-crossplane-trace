@@ -68,6 +68,26 @@ export interface HeadlampUtils {
   getCluster?(): string | undefined;
 }
 
+/** The icon data `Iconify.addIcon` takes: the SVG's inner markup, and the width and height of its viewBox. */
+export interface HeadlampIconifyIconData {
+  body: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * Headlamp's `Iconify`, as far as the plugin uses it. A Headlamp that does
+ * not expose it leaves the field out, or leaves `addIcon` out.
+ */
+export interface HeadlampIconify {
+  /**
+   * `Iconify.addIcon(name, data)`: adds an icon to Iconify's storage, under a
+   * name such as `prefix:name`, so that `<Icon name>` renders it without a
+   * request to the Iconify API. Resolves to whether the icon was added.
+   */
+  addIcon?(name: string, data: HeadlampIconifyIconData): boolean | void;
+}
+
 /** The members of Headlamp's `pluginLib` the plugin uses. */
 export interface HeadlampPluginLib {
   registerSidebarEntry(entry: HeadlampSidebarEntry): void;
@@ -75,13 +95,45 @@ export interface HeadlampPluginLib {
   ApiProxy: HeadlampApiProxy;
   ReactRouter?: HeadlampRouter;
   Utils?: HeadlampUtils;
+  /** Absent in a Headlamp that does not expose Iconify to plugins. */
+  Iconify?: HeadlampIconify;
 }
 
 /** The sidebar entry the plugin registers. */
 export const SIDEBAR_NAME = 'crossplane';
 
-/** The Iconify icon of the `Crossplane` sidebar entry: a sitemap, for composites and their composed resources. */
-export const SIDEBAR_ICON = 'mdi:sitemap-outline';
+/**
+ * The Iconify icon of the `Crossplane` sidebar entry: the CNCF Crossplane
+ * logo, which the plugin registers under this name from `SIDEBAR_ICON_DATA`
+ * when Headlamp exposes `Iconify.addIcon`. A Headlamp without it gets
+ * `FALLBACK_SIDEBAR_ICON`.
+ */
+export const SIDEBAR_ICON = 'crossplane:logo';
+
+/** The icon of the `Crossplane` sidebar entry in a Headlamp without `Iconify.addIcon`: a sitemap, for composites and their composed resources. */
+export const FALLBACK_SIDEBAR_ICON = 'mdi:sitemap-outline';
+
+/**
+ * The CNCF Crossplane project's monochrome icon, `crossplane-icon-black.svg`
+ * from the `cncf/artwork` repository (Apache-2.0), as Iconify icon data.
+ *
+ * The paths are the SVG's own, unchanged, on the SVG's 900 by 900 viewBox,
+ * wrapped in a group that fills with `currentColor`: the logo takes the
+ * sidebar's text colour, so it reads in light and dark themes alike. It is
+ * bundled here and registered with `Iconify.addIcon`, so nothing is fetched
+ * from the Iconify API for it.
+ */
+export const SIDEBAR_ICON_DATA: HeadlampIconifyIconData = {
+  body:
+    '<g fill="currentColor">' +
+    '<path d="M471.22288,669.71789V790.45608c0,16.82419-10.9559,30.52608-24.40691,30.52608-13.46492,0-24.40692-13.68794-24.40692-30.52608V669.71789h48.81383M493.58075,647.36H400.03724V790.45608c0,29.21583,20.93612,52.88395,46.76478,52.88395,25.84261,0,46.76477-23.66812,46.76477-52.88395V647.36Z"/>' +
+    '<path d="M588.56,154.07853a163.28343,163.28343,0,0,1,25.82871,81.41674c.11153,2.53688.18121,5.12948.18121,7.70818,0,2.53688-.06968,5.17131-.19517,7.8615l-.05572,1.10116.05572,1.10116c.04186.64119.08363,1.26844.12549,1.90961.05573.8642.12549,1.68661.12549,2.17446v87.68922L323.736,635.93012a85.29961,85.29961,0,0,1-40.19959-72.39831V459.102L588.56,154.07853m2.2999-32.04539L262.50273,450.40425V563.5458c0,43.9631,27.01347,81.91853,65.24768,98.10154L635.64534,353.75239V257.36533c0-1.78417-.18122-3.51259-.2788-5.26888.13936-2.955.223-5.91007.223-8.893q0-4.36982-.19517-8.67a185.61592,185.61592,0,0,0-44.53447-112.50037Z"/>' +
+    '<path d="M449.04619,56.66c-100.12264,0-181.83209,78.86594-186.3483,177.87349q-.18816,4.3071-.19516,8.67c0,3.192.06967,6.3561.237,9.50629-.06968,1.56115-.237,3.0805-.237,4.65557V450.32058L590.832,121.99132A186.13267,186.13267,0,0,0,449.04619,56.66Z"/>' +
+    '<path d="M368.95361,669.99664H529.1805c58.55706,0,106.46484-47.90777,106.46484-106.45088V353.04148L327.26255,661.42427A105.43227,105.43227,0,0,0,368.95361,669.99664Z"/>' +
+    '</g>',
+  width: 900,
+  height: 900,
+};
 
 /** The in-app path of the composite resource list. */
 export const LIST_PATH = '/crossplane';
@@ -106,21 +158,39 @@ export function headlampPluginLib(): HeadlampPluginLib | null {
  * Registers the plugin's sidebar entry and routes with Headlamp:
  * the `Crossplane` sidebar entry, the composite resource list at
  * `/crossplane`, and the trace view at `TRACE_ROUTE`.
+ *
+ * The sidebar entry shows `SIDEBAR_ICON`, which the Crossplane logo is
+ * registered as first when Headlamp exposes `Iconify.addIcon`. A Headlamp
+ * without it gets `FALLBACK_SIDEBAR_ICON`, which needs no registration.
  */
 export function registerPlugin(
-  lib: Pick<HeadlampPluginLib, 'registerSidebarEntry' | 'registerRoute'>,
+  lib: Pick<HeadlampPluginLib, 'registerSidebarEntry' | 'registerRoute' | 'Iconify'>,
   pages: { list: HeadlampRoute['component']; trace: HeadlampRoute['component'] }
 ): void {
+  const icon = sidebarIcon(lib.Iconify);
   lib.registerSidebarEntry({
     parent: null,
     name: SIDEBAR_NAME,
     label: 'Crossplane',
     url: LIST_PATH,
     useClusterURL: true,
-    icon: SIDEBAR_ICON,
+    icon,
   });
   lib.registerRoute({ path: LIST_PATH, exact: true, sidebar: SIDEBAR_NAME, component: pages.list });
   lib.registerRoute({ path: TRACE_ROUTE, sidebar: SIDEBAR_NAME, component: pages.trace });
+}
+
+/**
+ * Registers the Crossplane logo with Headlamp's Iconify and names it as the
+ * sidebar icon, or names `FALLBACK_SIDEBAR_ICON` when there is no
+ * `addIcon` to register it with.
+ */
+function sidebarIcon(iconify: HeadlampPluginLib['Iconify']): string {
+  if (typeof iconify?.addIcon === 'function') {
+    iconify.addIcon(SIDEBAR_ICON, SIDEBAR_ICON_DATA);
+    return SIDEBAR_ICON;
+  }
+  return FALLBACK_SIDEBAR_ICON;
 }
 
 /**
