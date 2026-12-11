@@ -1,53 +1,171 @@
 # headlamp-crossplane-trace
 
-A Headlamp plugin for Crossplane v2 that answers one question: why is this composite resource not Ready? It lists composite resources (failing first), traces each composite down to its managed resources with rolled-up conditions and events, and feeds the same tree into Headlamp's map.
+**Trace any Crossplane v2 composite resource in Headlamp — find the deepest failing managed resource in one click.**
 
-## Status
+[![CI](https://github.com/Smana/headlamp-crossplane-trace/actions/workflows/ci.yaml/badge.svg)](https://github.com/Smana/headlamp-crossplane-trace/actions/workflows/ci.yaml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Crossplane](https://img.shields.io/badge/Crossplane-v2-55BBDD)](https://docs.crossplane.io/latest/concepts/composition/)
+[![Headlamp](https://img.shields.io/badge/Headlamp-plugin-00B9E4)](https://headlamp.dev/)
 
-The plugin registers a `Crossplane` sidebar entry with two pages:
+A composite resource that is not `Ready` is only the top of a tree. Somewhere below it sits the one
+resource that broke: a Deployment that cannot pull its image, a `Bucket` whose provider credentials
+are rejected, an `HTTPRoute` that was never created. This Headlamp plugin walks that tree for you.
+It lists every composite resource in the cluster with the failing ones first, and one click takes
+you to a trace that names the deepest failing resource, shows why it fails and keeps the path to it
+open.
 
-- the composite resource list at `/crossplane`, failing resources first, each row naming its deepest failing leaf;
-- the trace page at `/crossplane/trace/:group/:version/:kind/:namespace/:name`, which shows the composite's rolled-up trace: a banner naming the deepest resource that is not Ready and a tree of every composed resource, with `Ready`/`Synced`, Warning events, and missing or unreadable resources kept in view.
+The plugin is **100% generic**. It ships no knowledge of any platform: it discovers every namespaced
+`CompositeResourceDefinition` (XRD) in your cluster at run time and follows whatever
+`spec.crossplane.resourceRefs` and `metadata.ownerReferences` tree your compositions produce. The
+same bundle works with any Crossplane v2 installation and any composition.
 
-Both are generic over any Crossplane v2 `CompositeResourceDefinition` and composition, and both have fixture-backed Storybook stories. The plugin also registers a Headlamp map source that draws every composite resource and what it composes, with each resource's status. It needs a Headlamp whose plugin library offers `registerMapSource`; an older Headlamp keeps the two pages and gets no map source.
+## Features
 
-## Build and install in Headlamp
+- **Composite resource list** (`/crossplane`), with one row for every composite resource of every
+  namespaced XRD in the cluster. Failing, missing and not readable resources are listed first, and
+  each row shows its `Ready` and `Synced` conditions and the name and reason of its deepest failing
+  leaf. A row opens the trace.
+- **Trace page** for one composite resource. A banner names the deepest resource that is not ready,
+  together with its reason and message, and the tree below it is expanded along the path to that
+  resource. Every node shows its status, and the `Warning` events about it.
+- **Headlamp Map source**. The same traces become a graph on Headlamp's map: one node per composite
+  and composed resource, one edge per link, each with its status. It needs a Headlamp whose plugin
+  library offers `registerMapSource`; an older Headlamp keeps the two pages.
+- **RBAC holes are visible, not hidden.** A composed resource the plugin may not list is shown as
+  *not readable*, and a reference whose object does not exist as *missing*. Neither is dropped from
+  the tree, so a trace never looks healthy because of a missing permission.
 
-```sh
-npm ci
-npm run build # dist/main.js, the plugin bundle Headlamp loads
+The plugin only reads. Everything it does goes through Headlamp's API proxy as `GET` requests, and
+it never writes to the cluster.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph cluster["Crossplane v2 cluster"]
+        xrds["CompositeResourceDefinitions"]
+        objects["Composite resources,<br/>composed resources,<br/>events"]
+    end
+
+    subgraph pure["src/trace/ — pure TypeScript"]
+        discover["discoverCompositeKinds"]
+        build["buildTrace"]
+        rollup["rollup"]
+    end
+
+    xrds --> discover
+    discover -->|"namespaced kinds to list"| load["Loaders"]
+    objects --> load
+    load --> build
+    build -->|"trace tree"| rollup
+    rollup --> list["XR List<br/>failing first"]
+    rollup --> page["Trace Page<br/>deepest failing leaf"]
+    rollup --> map["Map Source<br/>status graph"]
 ```
 
-Copy `package.json` and `dist/main.js` into a `headlamp-crossplane-trace` folder inside Headlamp's plugins directory (`.config/headlamp/plugins` under your home directory by default; `--plugins-dir` selects another one), keeping this layout:
+1. `discoverCompositeKinds` reads the cluster's `CompositeResourceDefinition`s and keeps the
+   namespaced ones, which are the Crossplane v2 composite resources.
+2. The loaders list the composite resources of those kinds, then every kind the composites reference.
+3. `buildTrace` turns the objects into a tree. The children of a node are its
+   `spec.crossplane.resourceRefs` and the objects whose `metadata.ownerReferences` point at it.
+4. `rollup` gives each node one status, `ready`, `unknown`, `failing`, `missing` or `not-readable`,
+   and finds the node furthest from the root that is not ready.
+5. The list, the trace page and the map source render that result. None of them holds logic of its
+   own.
 
-```
-<plugins directory>/headlamp-crossplane-trace/
-├── package.json
-└── dist/
-    └── main.js
-```
+## Install
 
-Then start Headlamp with the folder in place and connect it to a cluster. The bundle takes React from Headlamp's own `pluginLib` and needs nothing else from this repository, and the composite kinds come from the cluster's own `CompositeResourceDefinition`s, so the same bundle works with any Crossplane v2 XRD and composition.
+You need Node.js 24 or later, npm, and a Headlamp that loads plugins.
+
+1. Build the plugin bundle:
+
+   ```sh
+   npm ci
+   npm run build
+   ```
+
+   `npm run build` writes `dist/main.js`, the bundle Headlamp loads.
+
+2. Copy `package.json` and `dist/main.js` into a `headlamp-crossplane-trace` folder inside
+   Headlamp's plugins directory, keeping this layout:
+
+   ```text
+   <plugins directory>/headlamp-crossplane-trace/
+   ├── package.json
+   └── dist/
+        └── main.js
+   ```
+
+   The plugins directory is `~/.config/Headlamp/plugins` on Linux,
+   `~/Library/Application Support/Headlamp/plugins` on macOS and `%APPDATA%\Headlamp\plugins` on
+   Windows. To keep the plugin elsewhere, start Headlamp with
+   `headlamp --plugins-dir <plugins directory>`.
+
+3. Start Headlamp with the folder in place and connect it to a cluster that runs Crossplane v2.
+
+Open Headlamp and select **Crossplane** in the sidebar. The plugin registers two pages:
+
+- `/crossplane`, the composite resource list;
+- `/crossplane/trace/:group/:version/:kind/:namespace/:name`, the trace of one composite resource.
+
+### Permissions
+
+The plugin shows whatever the user it runs as may read. For a complete trace, that user needs to
+list `CompositeResourceDefinition`s, the composite and composed kinds the traces visit, and
+`Event`s. Whatever it may not list is reported on the page as not readable, with the error from
+the API server.
 
 ## Development
 
-Node 24 is pinned in `mise.toml` (`mise install` sets it up).
+Node.js 24 is pinned in `mise.toml`. Run `mise install` to get that exact version, or use any
+Node.js 24 or later.
 
 ```sh
 npm ci
-npm run tsc             # typecheck
-npm run lint            # ESLint
-npm run test            # unit tests, including a smoke test over fixtures/*.json
+npm run tsc             # typecheck, no emit
+npm run lint            # ESLint, zero warnings allowed
+npm run test            # Vitest, including a smoke test over fixtures/*.json
 npm run storybook-build # static Storybook in storybook-static/
 npm run build           # the Headlamp plugin bundle in dist/main.js
 ```
 
-`npm run build` uses `vite.plugin.config.ts`, a separate config: Vitest and Storybook do not load it. `npm run storybook` starts Storybook on <http://localhost:6006>.
+`npm run storybook` starts Storybook on <http://localhost:6006>. Each of the three fixtures below
+has a story for the list, the trace page and the map source, so you can work on the UI without a
+cluster.
 
-## Fixtures
+`npm run build` uses `vite.plugin.config.ts`, a config separate from the one Vitest and Storybook
+load. The bundle takes React from Headlamp's own plugin library and includes nothing else from this
+repository.
 
-`fixtures/` holds three object sets captured from a Crossplane v2 cluster, each with a `description`, the cluster `objects` and any `events`:
+### Fixtures
+
+`fixtures/` holds three object sets, each with a `description`, the cluster `objects` and any
+`events`. All three describe the same composite resource with four references:
 
 - `healthy.json`: every composed resource is Ready and Synced.
 - `failing-managed.json`: the composed Deployment is not Ready because its image cannot be pulled.
 - `missing-ref.json`: the composite references an HTTPRoute that is missing from the object set.
+
+### Project layout
+
+| Path           | Contents                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------- |
+| `src/trace/`    | Pure TypeScript: discovery, `buildTrace` and `rollup`. No React, no Headlamp.                |
+| `src/xr/`       | The composite resource list, the trace page, and the loaders that read the cluster for them. |
+| `src/map/`      | The Headlamp Map source, built from the same traces.                                         |
+| `src/index.tsx` | The plugin entrypoint Headlamp calls.                                                        |
+| `fixtures/`     | Cluster object sets used by the unit tests and the stories.                                  |
+| `.storybook/`   | Storybook configuration and stories.                                                         |
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. To report a security
+problem, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache-2.0](LICENSE)
+
+## Credits
+
+Built and maintained with [Maku](https://maku.build).

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "A Headlamp plugin that traces Crossplane v2 composite resources down to the resource that is not Ready.",
+  "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=24"
