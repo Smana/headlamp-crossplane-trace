@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildMapGraph } from '../map/source';
 import { buildTrace } from '../trace/build';
 import { rollup, type TraceRollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject } from '../trace/types';
@@ -37,6 +38,26 @@ function textOf(markup: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&');
+}
+
+/**
+ * The topology diagram in the markup of a `TraceView`, from its `<svg` to its close.
+ * The badges and the cards draw icons in nested `<svg>` elements, so the diagram
+ * is found by its label and ends at the last `</svg>` of its section.
+ */
+function diagramOf(markup: string): string {
+  const label = markup.indexOf('aria-label="Crossplane resource topology:');
+  expect(label).toBeGreaterThan(-1);
+  const start = markup.lastIndexOf('<svg', label);
+  const sectionEnd = markup.indexOf('</section>', label);
+  expect(start).toBeGreaterThan(-1);
+  expect(sectionEnd).toBeGreaterThan(label);
+  return markup.slice(start, markup.lastIndexOf('</svg>', sectionEnd));
+}
+
+/** The Bezier edges of a diagram: the paths that start with a move to a port and continue with a curve. */
+function edgePaths(diagram: string): string[] {
+  return [...diagram.matchAll(/<path d="(M [^"]* C [^"]*)"/g)].map((match) => match[1]);
 }
 
 describe('TraceView', () => {
@@ -133,7 +154,71 @@ describe('TraceView', () => {
     expect(markup).toContain('Back to composite resources');
     expect(renderToStaticMarkup(<TraceView trace={fixtureTrace('healthy.json')} />)).not.toContain('Back to composite resources');
   });
+
+  it.each(['healthy.json', 'failing-managed.json', 'missing-ref.json'])(
+    'draws the trace of %s as a topology diagram with one card per node and one edge per link',
+    (file) => {
+      const trace = fixtureTrace(file);
+      const graph = buildMapGraph([trace]);
+      const markup = renderToStaticMarkup(<TraceView trace={trace} />);
+      const diagram = diagramOf(markup);
+      const cards = diagram.split('data-topology-node=').slice(1);
+
+      // One diagram per view, and it is a list of the trace's nodes and edges.
+      expect(markup.match(/aria-label="Crossplane resource topology:/g)).toHaveLength(1);
+      expect(diagram).toContain('role="list"');
+      expect(diagram).toContain(`aria-label="Crossplane resource topology: ${graph.nodes.length} nodes, ${graph.edges.length} edges"`);
+      expect(cards).toHaveLength(graph.nodes.length);
+      for (const node of graph.nodes) {
+        expect(diagram).toContain(`data-topology-node="${node.id}"`);
+      }
+      expect(edgePaths(diagram)).toHaveLength(graph.edges.length);
+      for (const edge of graph.edges) {
+        expect(diagram).toContain(`aria-label="${nameOf(graph, edge.source)} to ${nameOf(graph, edge.target)}"`);
+      }
+    }
+  );
+
+  it('gives the diagram the statuses and reasons of the trace', () => {
+    const failing = renderToStaticMarkup(<TraceView trace={fixtureTrace('failing-managed.json')} />);
+    expect(failing).toContain('>2 failing<');
+    // The card cuts a long reason short; its label for a screen reader has it whole.
+    expect(diagramOf(failing)).toContain(
+      'failing: Failed: Failed to pull image &quot;ghcr.io/example/demo-app:v9.9.9&quot;: not found"'
+    );
+
+    const missing = renderToStaticMarkup(<TraceView trace={fixtureTrace('missing-ref.json')} />);
+    expect(missing).toContain('>1 missing<');
+    expect(diagramOf(missing)).toContain('HTTPRoute/demo-app');
+    expect(diagramOf(missing)).toContain('not found');
+  });
+
+  it('places the diagram after the callout and the notices, and before the tree', () => {
+    const markup = renderToStaticMarkup(
+      <TraceView trace={fixtureTrace('failing-managed.json')} notices={['Could not list events: forbidden']} />
+    );
+    const callout = markup.indexOf('role="alert" aria-label="Failing leaf"');
+    const notices = markup.indexOf('Could not list events: forbidden');
+    const diagram = markup.indexOf('Crossplane resource topology: 5 nodes, 4 edges');
+    const tree = markup.indexOf('aria-label="Trace of App demo-app"');
+
+    for (const position of [callout, notices, diagram, tree]) {
+      expect(position).toBeGreaterThan(-1);
+    }
+    expect(callout).toBeLessThan(notices);
+    expect(notices).toBeLessThan(diagram);
+    expect(diagram).toBeLessThan(tree);
+  });
 });
+
+/** `Kind/name` of the node an edge's end names. */
+function nameOf(graph: ReturnType<typeof buildMapGraph>, id: string): string {
+  const node = graph.nodes.find((candidate) => candidate.id === id);
+  if (!node) {
+    throw new Error(`${id} is not a node of the graph`);
+  }
+  return `${node.kind}/${node.name}`;
+}
 
 describe('TracePage', () => {
   const params = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };

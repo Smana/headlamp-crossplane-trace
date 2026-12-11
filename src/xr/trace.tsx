@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { MapGraphOverview } from '../map/overview';
+import { buildMapGraph } from '../map/source';
 import { isFailingStatus, type NodeStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
 import type { K8sEvent } from '../trace/types';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -20,7 +22,9 @@ import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './tr
  * The trace page.
  *
  * `TraceView` is the presentational part: it renders a rolled-up trace
- * without a cluster, so Storybook and tests use it directly.
+ * without a cluster, so Storybook and tests use it directly. Above the tree
+ * it draws the trace as a topology diagram, the same one the map source
+ * hands to Headlamp's map, so the shape of the trace is visible at a glance.
  * `TracePage` is the live wrapper for Headlamp: it reads the composite
  * resource and its composed resources, rolls them up and renders `TraceView`.
  */
@@ -28,7 +32,7 @@ import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './tr
 export interface TraceViewProps {
   /** The rolled-up trace of one composite resource. */
   trace: TraceRollup;
-  /** What could not be loaded, shown between the callout and the tree. */
+  /** What could not be loaded, shown between the callout and the topology diagram. */
   notices?: readonly string[];
   /** Called when the user asks to go back to the composite resource list. */
   onBack?: () => void;
@@ -50,6 +54,8 @@ export interface TracePageProps {
 export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
   const { root, failingLeaf } = trace;
   const failingPath = useMemo(() => new Set(trace.failingPath), [trace.failingPath]);
+  // The same graph the map source builds for Headlamp's map, for this one trace.
+  const graph = useMemo(() => buildMapGraph([trace]), [trace]);
   // Only the nodes the user toggled are in here; every other node is open while it is the root or on the failing path.
   const [toggled, setToggled] = useState<Readonly<Record<string, boolean>>>({});
 
@@ -119,6 +125,10 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
           ))}
         </div>
       )}
+
+      <div style={styles.topology}>
+        <MapGraphOverview graph={graph} />
+      </div>
 
       <ul style={styles.tree} aria-label={`Trace of ${root.kind} ${root.name}`}>
         <TraceNodeItem
@@ -448,6 +458,8 @@ const styles: Record<string, CSSProperties> = {
   },
   notices: { border: `1px solid ${statusColors.missing.border}`, borderRadius: radius.inner, background: statusColors.missing.bg, color: statusColors.missing.text, padding: '4px 12px', marginBottom: 12 },
   notice: { margin: '4px 0' },
+  // The topology diagram, spaced from the tree below it.
+  topology: { marginBottom: 16 },
   tree: { listStyle: 'none', margin: 0, padding: 0 },
   // Each item is a connector followed by the node's card and, below it, its children.
   item: { display: 'flex', margin: 0, padding: 0 },
