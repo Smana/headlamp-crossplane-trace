@@ -25,10 +25,14 @@ import {
 import type { CrossplaneMapGraph, CrossplaneMapNode } from './source';
 
 /**
- * A visual overview of a map graph for Storybook: a layered left-to-right
- * SVG node-and-edge topology diagram, with a status pill and the reason of
- * each node that is not ready inside its card. Headlamp's own map draws the
- * graph inside Headlamp; this view only shows what the map source hands it.
+ * A visual overview of a map graph: a layered left-to-right SVG node-and-edge
+ * topology diagram, with a status pill and the reason of each node that is
+ * not ready inside its card. Headlamp's own map draws the graph inside
+ * Headlamp; this view only shows what the map source hands it.
+ *
+ * `TraceView` renders it above the trace's tree for the one trace it shows,
+ * and the Storybook stories render it for each fixture. The card fills the
+ * width of its container, and scrolls sideways when the diagram is wider.
  */
 
 export interface MapGraphOverviewProps {
@@ -55,7 +59,7 @@ export function MapGraphOverview({ graph, notices = [] }: MapGraphOverviewProps)
   const nodesById = byId(graph);
 
   return (
-    <section style={{ ...styles.view, maxWidth: layout.width + 32 }}>
+    <section style={styles.view}>
       <header style={styles.header}>
         <h3 style={styles.title}>Crossplane Resource Topology</h3>
         <div style={styles.chips}>
@@ -83,7 +87,7 @@ export function MapGraphOverview({ graph, notices = [] }: MapGraphOverviewProps)
             viewBox={`0 0 ${layout.width} ${layout.height}`}
             role="list"
             aria-label={topologyLabel(graph)}
-            style={{ ...styles.svg, maxWidth: layout.width }}
+            style={{ ...styles.svg, width: layout.width, height: layout.height }}
           >
             {layout.edges.map((edge) => (
               <TopologyEdge key={edge.id} edge={edge} byId={nodesById} />
@@ -246,7 +250,8 @@ function plural(count: number, noun: string): string {
 }
 
 const styles: Record<string, CSSProperties> = {
-  view: { ...baseStyle, ...outerCardStyle, fontSize: 14 },
+  // Fills its container, so the diagram is as wide as the view that renders it.
+  view: { ...baseStyle, ...outerCardStyle, boxSizing: 'border-box', width: '100%', fontSize: 14 },
   header: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -268,8 +273,9 @@ const styles: Record<string, CSSProperties> = {
     fontVariantNumeric: 'tabular-nums',
     lineHeight: '16px',
   },
+  // The diagram keeps its laid-out size, so a wide one scrolls here instead of shrinking.
   canvas: { overflowX: 'auto' },
-  svg: { ...baseStyle, display: 'block', width: '100%', height: 'auto' },
+  svg: { ...baseStyle, display: 'block' },
   kind: { fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', fill: ink.muted },
   pillText: { fontSize: 11, fontWeight: 600, fill: 'currentColor' },
   name: { fontSize: 13, fontWeight: 600, fill: ink.text },
