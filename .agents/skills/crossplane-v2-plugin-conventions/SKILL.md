@@ -2,7 +2,7 @@
 name: crossplane-v2-plugin-conventions
 description: "Conventions for changing this Headlamp plugin for Crossplane v2. Use when editing src/, fixtures/ or .storybook/ or before opening a PR: keep src/trace/ free of React and Headlamp imports, trace namespaced composites through spec.crossplane.resourceRefs (no claims), prove UI changes with fixture-backed Storybook stories and loopback screenshots, and pass the four npm checks."
 metadata:
-  maku-roles: implementer, reviewer
+  maku-roles: "implementer reviewer"
 ---
 
 # Crossplane v2 Headlamp plugin conventions
