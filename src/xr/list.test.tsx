@@ -32,7 +32,9 @@ describe('CompositeResourceListView', () => {
     expect(failing).toBeGreaterThan(missing);
     expect(healthy).toBeGreaterThan(failing);
     expect(text).toContain('Deployment/demo-app');
-    expect(text).toContain('NotFound');
+    expect(text).toContain('Failed: Failed to pull image');
+    expect(text).toContain('HTTPRoute/demo-app');
+    expect(text).toContain('NotFound: ');
     expect(text).toContain('missing');
     expect(text).toContain('failing');
   });

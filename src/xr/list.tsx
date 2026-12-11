@@ -107,13 +107,14 @@ function RowCells({ row }: { row: CompositeRow }) {
       <td style={styles.cell}>
         <StatusChip status={row.status} />
       </td>
-      <td style={styles.cell} title={row.message}>
+      <td style={styles.detail} title={row.message}>
         {leaf && (
           <strong>
             {leaf.kind}/{leaf.name}{' '}
           </strong>
         )}
         {row.reason ?? (leaf ? leaf.status : '—')}
+        {row.message !== undefined && row.message !== row.reason ? `: ${row.message}` : ''}
       </td>
     </>
   );
@@ -204,6 +205,8 @@ const styles: Record<string, CSSProperties> = {
   view: { overflowX: 'auto', color: 'inherit', fontSize: 14 },
   table: { borderCollapse: 'collapse', width: '100%' },
   cell: { padding: '6px 12px', textAlign: 'left', borderBottom: '1px solid rgba(128, 128, 128, 0.4)', whiteSpace: 'nowrap' },
+  // The one column whose text is a sentence: it wraps instead of widening the table.
+  detail: { padding: '6px 12px', textAlign: 'left', borderBottom: '1px solid rgba(128, 128, 128, 0.4)', minWidth: 360, maxWidth: 640, whiteSpace: 'normal', overflowWrap: 'anywhere' },
   row: { cursor: 'pointer' },
   empty: { padding: '12px', opacity: 0.8 },
   notices: { border: '1px solid #b26a00', borderRadius: 4, padding: '4px 12px', marginBottom: 8 },
