@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } 
 import { buildTrace } from '../trace/build';
 import { rollup } from '../trace/rollup';
 import type { NodeStatus } from '../trace/rollup';
-import { headlampClusterReader, type HeadlampPluginLib, type HeadlampRouter } from './headlamp';
+import { clusterPath, headlampClusterReader, type HeadlampPluginLib, type HeadlampRouter } from './headlamp';
 import { loadSnapshot, type ClusterSnapshot } from './loader';
 import { compositeRow, sortCompositeRows, traceRoute, type CompositeRow } from './rows';
 
@@ -171,18 +171,28 @@ export function CompositeResourceList({ lib }: CompositeResourceListProps) {
   const notices = error ? [...(snapshot?.notices ?? []), error] : (snapshot?.notices ?? []);
 
   if (lib.ReactRouter) {
-    return <NavigatingCompositeResourceList router={lib.ReactRouter} rows={rows} notices={notices} loading={snapshot === null} />;
+    return <NavigatingCompositeResourceList lib={lib} router={lib.ReactRouter} rows={rows} notices={notices} loading={snapshot === null} />;
   }
   return <CompositeResourceListView rows={rows} notices={notices} loading={snapshot === null} />;
 }
 
-/** The list with row selection wired to Headlamp's router. Rendered only inside Headlamp, where the router exists. */
+/** Where the list goes when `row` is selected: the trace route of its composite resource, in the cluster the list is open on. */
+export function traceHref(lib: Pick<HeadlampPluginLib, 'Utils'>, row: CompositeRow): string {
+  return clusterPath(lib, traceRoute(row));
+}
+
+/**
+ * The list with row selection wired to Headlamp's router. Rendered only
+ * inside Headlamp, where the router exists.
+ */
 function NavigatingCompositeResourceList({
+  lib,
   router,
   rows,
   notices,
   loading,
 }: {
+  lib: HeadlampPluginLib;
   router: HeadlampRouter;
   rows: CompositeRow[];
   notices: string[];
@@ -194,7 +204,7 @@ function NavigatingCompositeResourceList({
       rows={rows}
       notices={notices}
       loading={loading}
-      onSelect={(row) => history.push(traceRoute(row))}
+      onSelect={(row) => history.push(traceHref(lib, row))}
     />
   );
 }

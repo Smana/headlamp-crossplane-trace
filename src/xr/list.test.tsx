@@ -1,11 +1,34 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { CompositeResourceListView } from './list';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CompositeResourceListView, traceHref } from './list';
 import { fixtureRow, fixtureRows } from './rows.test';
 
 function textOf(markup: string): string {
   return markup.replace(/<[^>]+>/g, '\n').replace(/&amp;/g, '&');
 }
+
+describe('traceHref', () => {
+  const row = fixtureRow('healthy');
+  const trace = '/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('is the trace route of the row in the cluster the list is open on', () => {
+    expect(traceHref({ Utils: { getCluster: () => 'prod' } }, row)).toBe(`/c/prod${trace}`);
+  });
+
+  it('reads the cluster from the page path when the library has no Utils', () => {
+    vi.stubGlobal('window', { location: { pathname: '/c/prod/crossplane' } });
+    expect(traceHref({}, row)).toBe(`/c/prod${trace}`);
+  });
+
+  it('is the route without a cluster prefix when no cluster is selected', () => {
+    expect(traceHref({ Utils: { getCluster: () => undefined } }, row)).toBe(trace);
+    expect(traceHref({}, row)).toBe(trace);
+  });
+});
 
 describe('CompositeResourceListView', () => {
   it('renders without a cluster and shows the row columns', () => {
