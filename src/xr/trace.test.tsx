@@ -47,7 +47,8 @@ describe('TraceView', () => {
     expect(markup).toContain('role="status" aria-label="Composite resource status"');
     expect(text).toContain('Ready.');
     expect(text).not.toContain('Not Ready.');
-    expect(text).not.toContain('deepest failure');
+    expect(text).not.toContain('Not Ready');
+    expect(text).not.toContain('Root cause');
     expect(text).toContain('App/demo-app');
     expect(text).toContain('platform.example.io/v1alpha1');
     for (const kind of ['Deployment/demo-app', 'HTTPRoute/demo-app', 'ServiceAccount/demo-app', 'Service/demo-app']) {
@@ -65,7 +66,7 @@ describe('TraceView', () => {
     expect(text).toContain('namespace demo');
     expect(text).toContain('Failed to pull image "ghcr.io/example/demo-app:v9.9.9": not found');
     expect(markup).toContain('aria-label="Warning events of Deployment demo-app"');
-    expect(markup).toContain('deepest failure');
+    expect(markup).toContain('Root cause');
     // The root is open, so its children are in the tree.
     expect(text).toContain('HTTPRoute/demo-app');
     expect(markup).toContain('aria-expanded="true" aria-label="Collapse App demo-app"');
@@ -103,6 +104,27 @@ describe('TraceView', () => {
     const markup = renderToStaticMarkup(<TraceView trace={trace} />);
     expect(markup).not.toContain('aria-expanded="false"');
     expect(markup.match(/aria-expanded="true"/g)).toHaveLength(1);
+  });
+
+  it('names the back button and shows the overall status next to the title', () => {
+    const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('healthy.json')} onBack={() => {}} />);
+
+    expect(markup).toContain('aria-label="Back to composite resources"');
+    expect(textOf(markup)).toContain('Composite Resources');
+    expect(markup).toContain('platform.example.io/v1alpha1 · namespace demo');
+    expect(markup).toContain('data-status="ready"');
+  });
+
+  it('marks the deepest failing leaf as the root cause, and no other node', () => {
+    const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('failing-managed.json')} />);
+    const tree = markup.slice(markup.indexOf('aria-label="Trace of App demo-app"'));
+    const items = tree.split('<li ').filter((part) => part.includes('data-node-id='));
+
+    expect(items).toHaveLength(5);
+    const marked = items.filter((part) => part.includes('>Root cause<'));
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toContain('data-node-id="apps/v1/Deployment/demo/demo-app"');
+    expect(marked[0]).toContain('data-status="failing"');
   });
 
   it('shows the notices and a back button when asked to', () => {
