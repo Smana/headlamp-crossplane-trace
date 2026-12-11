@@ -1,0 +1,176 @@
+import type { ComponentType } from 'react';
+import type { K8sObject } from '../trace/types';
+import { TRACE_ROUTE } from './rows';
+
+/**
+ * The few Headlamp plugin APIs this plugin uses, typed structurally.
+ *
+ * The plugin does not depend on a Headlamp npm package: Headlamp's own build
+ * hands a plugin its library as the `globalThis.pluginLib` object, the same
+ * object the published package's imports resolve to. `headlampPluginLib` reads
+ * it when the plugin runs inside Headlamp, and returns `null` anywhere else
+ * (Storybook, tests), where nothing is registered.
+ */
+
+/** Headlamp's `registerSidebarEntry` argument. */
+export interface HeadlampSidebarEntry {
+  /** `null` for a top-level entry. */
+  parent: string | null;
+  /** The name a route refers to in its `sidebar` field. */
+  name: string;
+  label: string;
+  /** In-app path, without the cluster prefix. */
+  url: string;
+  /** Whether Headlamp adds the current cluster to `url`. */
+  useClusterURL?: boolean;
+}
+
+/** Headlamp's `registerRoute` argument. */
+export interface HeadlampRoute {
+  path: string;
+  /** React Router v5 route props are passed to the component. */
+  component: ComponentType;
+  exact?: boolean;
+  /** The `name` of the sidebar entry the route is listed under. */
+  sidebar: string | null;
+}
+
+/** Headlamp's `ApiProxy`, as far as the plugin uses it. */
+export interface HeadlampApiProxy {
+  /**
+   * `ApiProxy.request(path)`: one authenticated request to the cluster for an
+   * API path such as `/apis/apps/v1/deployments`, resolving to the parsed body.
+   */
+  request(path: string): Promise<unknown>;
+}
+
+/** Headlamp's react-router, which the list uses to navigate to the trace route. */
+export interface HeadlampRouter {
+  useHistory(): { push(path: string): void };
+}
+
+/** The members of Headlamp's `pluginLib` the plugin uses. */
+export interface HeadlampPluginLib {
+  registerSidebarEntry(entry: HeadlampSidebarEntry): void;
+  registerRoute(route: HeadlampRoute): void;
+  ApiProxy: HeadlampApiProxy;
+  ReactRouter?: HeadlampRouter;
+}
+
+/** The sidebar entry the plugin registers. */
+export const SIDEBAR_NAME = 'crossplane';
+
+/** The in-app path of the composite resource list. */
+export const LIST_PATH = '/crossplane';
+
+/**
+ * Headlamp's plugin library, read from `globalThis.pluginLib`, or `null` when
+ * it is not there or does not offer the registration functions.
+ */
+export function headlampPluginLib(): HeadlampPluginLib | null {
+  const lib = (globalThis as { pluginLib?: Partial<HeadlampPluginLib> }).pluginLib;
+  if (
+    typeof lib?.registerSidebarEntry !== 'function' ||
+    typeof lib.registerRoute !== 'function' ||
+    typeof lib.ApiProxy?.request !== 'function'
+  ) {
+    return null;
+  }
+  return lib as HeadlampPluginLib;
+}
+
+/**
+ * Registers the plugin's sidebar entry and routes with Headlamp:
+ * the `Crossplane` sidebar entry, the composite resource list at
+ * `/crossplane`, and the trace view at `TRACE_ROUTE`.
+ */
+export function registerPlugin(
+  lib: Pick<HeadlampPluginLib, 'registerSidebarEntry' | 'registerRoute'>,
+  pages: { list: HeadlampRoute['component']; trace: HeadlampRoute['component'] }
+): void {
+  lib.registerSidebarEntry({
+    parent: null,
+    name: SIDEBAR_NAME,
+    label: 'Crossplane',
+    url: LIST_PATH,
+    useClusterURL: true,
+  });
+  lib.registerRoute({ path: LIST_PATH, exact: true, sidebar: SIDEBAR_NAME, component: pages.list });
+  lib.registerRoute({ path: TRACE_ROUTE, sidebar: SIDEBAR_NAME, component: pages.trace });
+}
+
+/**
+ * Reads objects from the cluster through Headlamp's `ApiProxy.request`.
+ * Anything the user is not allowed to list rejects the promise; nothing is
+ * dropped silently.
+ */
+export interface ClusterReader {
+  /**
+   * Lists every object of one kind, in `namespace` only or across the cluster
+   * when `namespace` is `undefined`. Resolves to the objects in the order the
+   * API returns them.
+   */
+  list(group: string, version: string, kind: string, namespace?: string): Promise<K8sObject[]>;
+}
+
+/** Adapts Headlamp's `ApiProxy` to `ClusterReader`. */
+export function headlampClusterReader(proxy: HeadlampApiProxy): ClusterReader {
+  /** Plural resource names by `apiVersion`, each resolved by one discovery request. */
+  const plurals = new Map<string, Promise<Map<string, string>>>();
+
+  async function pluralOf(group: string, version: string, kind: string): Promise<string> {
+    const apiVersion = group === '' ? version : `${group}/${version}`;
+    let known = plurals.get(apiVersion);
+    if (!known) {
+      known = apiResources(proxy, group, version);
+      plurals.set(apiVersion, known);
+    }
+    const plural = (await known).get(kind);
+    if (plural === undefined) {
+      throw new Error(`The cluster does not serve a listable ${apiVersion} resource for kind ${kind}.`);
+    }
+    return plural;
+  }
+
+  return {
+    async list(group, version, kind, namespace) {
+      const plural = await pluralOf(group, version, kind);
+      const root = group === '' ? `/api/${version}` : `/apis/${group}/${version}`;
+      const path = namespace ? `${root}/namespaces/${encodeURIComponent(namespace)}/${plural}` : `${root}/${plural}`;
+      const body = await proxy.request(path);
+      return listItems(body);
+    },
+  };
+}
+
+/** Fetches `GET /apis/<group>/<version>` (or `/api/<version>`), keyed by kind. */
+async function apiResources(proxy: HeadlampApiProxy, group: string, version: string): Promise<Map<string, string>> {
+  const body = await proxy.request(group === '' ? `/api/${version}` : `/apis/${group}/${version}`);
+  const resources: unknown = (body as { resources?: unknown } | null)?.resources;
+  const byKind = new Map<string, string>();
+  if (Array.isArray(resources)) {
+    for (const resource of resources) {
+      const name = (resource as { name?: unknown } | null)?.name;
+      const kind = (resource as { kind?: unknown } | null)?.kind;
+      // Subresources such as `deployments/status` have a slash and no kind.
+      if (typeof name === 'string' && typeof kind === 'string' && !name.includes('/')) {
+        byKind.set(kind, name);
+      }
+    }
+  }
+  return byKind;
+}
+
+/** The `items` of a Kubernetes list body. */
+function listItems(body: unknown): K8sObject[] {
+  const items = (body as { items?: unknown } | null)?.items;
+  return Array.isArray(items) ? (items as K8sObject[]) : [];
+}
+
+/** An error message for a failed cluster request, whatever Headlamp rejected with. */
+export function describeError(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+    return error.message;
+  }
+  return String(error);
+}

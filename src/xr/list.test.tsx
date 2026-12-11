@@ -1,0 +1,61 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { CompositeResourceListView } from './list';
+import { fixtureRow, fixtureRows } from './rows.test';
+
+function textOf(markup: string): string {
+  return markup.replace(/<[^>]+>/g, '\n').replace(/&amp;/g, '&');
+}
+
+describe('CompositeResourceListView', () => {
+  it('renders without a cluster and shows the row columns', () => {
+    const markup = renderToStaticMarkup(<CompositeResourceListView rows={[fixtureRow('healthy')]} />);
+    const text = textOf(markup);
+
+    for (const column of ['Kind', 'Namespace', 'Name', 'Ready', 'Synced', 'Status', 'Failing Leaf / Reason']) {
+      expect(text).toContain(column);
+    }
+    expect(text).toContain('App');
+    expect(text).toContain('demo');
+    expect(text).toContain('ready');
+    expect(text).toContain('True');
+  });
+
+  it('lists failing and missing rows above the healthy one, naming the failing leaf and its reason', () => {
+    const markup = renderToStaticMarkup(<CompositeResourceListView rows={fixtureRows()} />);
+    const text = textOf(markup);
+    const missing = text.indexOf('demo-app (missing-ref)');
+    const failing = text.indexOf('demo-app (failing-managed)');
+    const healthy = text.indexOf('demo-app (healthy)');
+
+    expect(missing).toBeGreaterThan(-1);
+    expect(failing).toBeGreaterThan(missing);
+    expect(healthy).toBeGreaterThan(failing);
+    expect(text).toContain('Deployment/demo-app');
+    expect(text).toContain('Failed: Failed to pull image');
+    expect(text).toContain('HTTPRoute/demo-app');
+    expect(text).toContain('NotFound: ');
+    expect(text).toContain('missing');
+    expect(text).toContain('failing');
+  });
+
+  it('shows the notices and an empty message when there are no rows', () => {
+    const text = textOf(
+      renderToStaticMarkup(
+        <CompositeResourceListView rows={[]} notices={['Could not list events: forbidden']} loading />
+      )
+    );
+    expect(text).toContain('Could not list events: forbidden');
+    expect(text).toContain('Loading composite resources…');
+    expect(textOf(renderToStaticMarkup(<CompositeResourceListView rows={[]} />))).toContain('No composite resources found.');
+  });
+
+  it('makes rows activatable when a selection handler is given', () => {
+    const rows = fixtureRows();
+    const markup = renderToStaticMarkup(<CompositeResourceListView rows={rows} onSelect={() => {}} />);
+    expect(markup).toContain('role="link"');
+    expect(markup).toContain('tabindex="0"');
+    expect(markup).toContain('Trace App demo-app (healthy) in namespace demo');
+    expect(renderToStaticMarkup(<CompositeResourceListView rows={rows} />)).not.toContain('role="link"');
+  });
+});
