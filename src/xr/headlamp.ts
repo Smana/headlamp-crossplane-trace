@@ -25,11 +25,16 @@ export interface HeadlampSidebarEntry {
   useClusterURL?: boolean;
 }
 
+/** The props React Router v5 passes to a route component: `match.params` holds the route's parameters. */
+export interface HeadlampRouteProps {
+  match?: { params: Record<string, string> };
+}
+
 /** Headlamp's `registerRoute` argument. */
 export interface HeadlampRoute {
   path: string;
   /** React Router v5 route props are passed to the component. */
-  component: ComponentType;
+  component: ComponentType<HeadlampRouteProps>;
   exact?: boolean;
   /** The `name` of the sidebar entry the route is listed under. */
   sidebar: string | null;
@@ -111,6 +116,11 @@ export interface ClusterReader {
    * API returns them.
    */
   list(group: string, version: string, kind: string, namespace?: string): Promise<K8sObject[]>;
+  /**
+   * Reads one object, in `namespace` or cluster-wide when `namespace` is
+   * `undefined`. Rejects when the object does not exist or may not be read.
+   */
+  get(group: string, version: string, kind: string, namespace: string | undefined, name: string): Promise<K8sObject>;
 }
 
 /** Adapts Headlamp's `ApiProxy` to `ClusterReader`. */
@@ -134,13 +144,20 @@ export function headlampClusterReader(proxy: HeadlampApiProxy): ClusterReader {
 
   return {
     async list(group, version, kind, namespace) {
-      const plural = await pluralOf(group, version, kind);
-      const root = group === '' ? `/api/${version}` : `/apis/${group}/${version}`;
-      const path = namespace ? `${root}/namespaces/${encodeURIComponent(namespace)}/${plural}` : `${root}/${plural}`;
-      const body = await proxy.request(path);
+      const body = await proxy.request(listPath(await pluralOf(group, version, kind), group, version, namespace));
       return listItems(body);
     },
+    async get(group, version, kind, namespace, name) {
+      const path = listPath(await pluralOf(group, version, kind), group, version, namespace);
+      return (await proxy.request(`${path}/${encodeURIComponent(name)}`)) as K8sObject;
+    },
   };
+}
+
+/** The API path of a kind's list: namespaced, or cluster-wide when `namespace` is `undefined`. */
+function listPath(plural: string, group: string, version: string, namespace: string | undefined): string {
+  const root = group === '' ? `/api/${version}` : `/apis/${group}/${version}`;
+  return namespace ? `${root}/namespaces/${encodeURIComponent(namespace)}/${plural}` : `${root}/${plural}`;
 }
 
 /** Fetches `GET /apis/<group>/<version>` (or `/api/<version>`), keyed by kind. */
@@ -165,6 +182,34 @@ async function apiResources(proxy: HeadlampApiProxy, group: string, version: str
 function listItems(body: unknown): K8sObject[] {
   const items = (body as { items?: unknown } | null)?.items;
   return Array.isArray(items) ? (items as K8sObject[]) : [];
+}
+
+/**
+ * The HTTP status of a failed cluster request, when the rejection carries one:
+ * a numeric `status` or `code`, else a status number or its Kubernetes reason
+ * spelled out in the message. `undefined` when neither is there.
+ */
+export function httpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) {
+    return undefined;
+  }
+  for (const key of ['status', 'code']) {
+    const value = (error as Record<string, unknown>)[key];
+    if (typeof value === 'number') {
+      return value;
+    }
+    if (typeof value === 'string' && /^\d{3}$/.test(value)) {
+      return Number(value);
+    }
+  }
+  const message = describeError(error);
+  if (/\b403\b|forbidden/i.test(message)) {
+    return 403;
+  }
+  if (/\b404\b|not found/i.test(message)) {
+    return 404;
+  }
+  return undefined;
 }
 
 /** An error message for a failed cluster request, whatever Headlamp rejected with. */

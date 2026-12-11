@@ -1,0 +1,134 @@
+import { readFileSync } from 'node:fs';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { buildTrace } from '../trace/build';
+import { rollup, type TraceRollup } from '../trace/rollup';
+import type { K8sEvent, K8sObject } from '../trace/types';
+import { TraceResult, TraceView } from './trace';
+
+interface Fixture {
+  description: string;
+  objects: K8sObject[];
+  events: K8sEvent[];
+}
+
+const FIXTURES_DIR = new URL('../../fixtures/', import.meta.url);
+
+function loadFixture(file: string): Fixture {
+  return JSON.parse(readFileSync(new URL(file, FIXTURES_DIR), 'utf8')) as Fixture;
+}
+
+/** The rolled-up trace of the composite of one fixture, with every object readable. */
+export function fixtureTrace(file: string, unreadableIds: ReadonlySet<string> = new Set()): TraceRollup {
+  const fixture = loadFixture(file);
+  const root = fixture.objects.find((object) => object.kind === 'App');
+  if (!root) {
+    throw new Error(`${file} has no composite resource`);
+  }
+  return rollup(buildTrace(root, fixture.objects, fixture.events, unreadableIds));
+}
+
+function textOf(markup: string): string {
+  return markup
+    .replace(/<[^>]+>/g, '\n')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+describe('TraceView', () => {
+  it('shows the healthy composite as Ready, without a failing leaf', () => {
+    const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('healthy.json')} />);
+    const text = textOf(markup);
+
+    expect(markup).toContain('role="status" aria-label="Composite resource status"');
+    expect(text).toContain('Ready.');
+    expect(text).not.toContain('Not Ready.');
+    expect(text).not.toContain('deepest failure');
+    expect(text).toContain('App/demo-app');
+    expect(text).toContain('platform.example.io/v1alpha1');
+    for (const kind of ['Deployment/demo-app', 'HTTPRoute/demo-app', 'ServiceAccount/demo-app', 'Service/demo-app']) {
+      expect(text).toContain(kind);
+    }
+  });
+
+  it('highlights the deepest failing leaf in the banner and shows its Warning event', () => {
+    const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('failing-managed.json')} />);
+    const text = textOf(markup);
+
+    expect(markup).toContain('role="alert" aria-label="Failing leaf"');
+    expect(text).toContain('Not Ready.');
+    expect(text).toContain('Deployment/demo-app');
+    expect(text).toContain('namespace demo');
+    expect(text).toContain('Failed to pull image "ghcr.io/example/demo-app:v9.9.9": not found');
+    expect(markup).toContain('aria-label="Warning events of Deployment demo-app"');
+    expect(markup).toContain('deepest failure');
+    // The root is open, so its children are in the tree.
+    expect(text).toContain('HTTPRoute/demo-app');
+    expect(markup).toContain('aria-expanded="true" aria-label="Collapse App demo-app"');
+  });
+
+  it('renders a missing composed resource visibly, with its NotFound reason', () => {
+    const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('missing-ref.json')} />);
+    const text = textOf(markup);
+
+    expect(text).toContain('The deepest resource that is not ready is');
+    expect(text).toContain('HTTPRoute/demo-app');
+    expect(text).toContain('NotFound');
+    expect(text).toContain('gateway.networking.k8s.io/v1 HTTPRoute "demo-app" in namespace "demo" was not found in the cluster.');
+    expect(markup).toContain('data-status="missing"');
+  });
+
+  it('renders a composed resource the user may not read as not-readable', () => {
+    const fixture = loadFixture('healthy.json');
+    const withoutService = fixture.objects.filter((object) => object.kind !== 'Service');
+    const root = withoutService[0];
+    const trace = rollup(buildTrace(root, withoutService, fixture.events, new Set(['v1/Service/demo/demo-app'])));
+    const markup = renderToStaticMarkup(<TraceView trace={trace} />);
+    const text = textOf(markup);
+
+    expect(text).toContain('Service/demo-app');
+    expect(markup).toContain('data-status="not-readable"');
+    expect(text).toContain('NotReadable');
+    expect(text).toContain('RBAC');
+  });
+
+  it('opens every node on the failing path and keeps the others closed', () => {
+    const trace = fixtureTrace('failing-managed.json');
+    // The Deployment is failing and on the path, so it is open; a ready leaf has no toggle.
+    expect(trace.failingPath).toEqual([trace.root.id, 'apps/v1/Deployment/demo/demo-app']);
+    const markup = renderToStaticMarkup(<TraceView trace={trace} />);
+    expect(markup).not.toContain('aria-expanded="false"');
+    expect(markup.match(/aria-expanded="true"/g)).toHaveLength(1);
+  });
+
+  it('shows the notices and a back button when asked to', () => {
+    const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('healthy.json')} notices={['Could not list events: forbidden']} onBack={() => {}} />);
+    expect(textOf(markup)).toContain('Could not list events: forbidden');
+    expect(markup).toContain('Back to composite resources');
+    expect(renderToStaticMarkup(<TraceView trace={fixtureTrace('healthy.json')} />)).not.toContain('Back to composite resources');
+  });
+});
+
+describe('TraceResult', () => {
+  const target = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+
+  it('says when the composite resource itself is not found', () => {
+    const markup = renderToStaticMarkup(<TraceResult loaded={{ state: 'not-found', target }} />);
+    expect(markup).toContain('role="alert"');
+    expect(textOf(markup)).toContain('App demo-app was not found in namespace demo (platform.example.io/v1alpha1).');
+  });
+
+  it('shows why the composite resource could not be read', () => {
+    const markup = renderToStaticMarkup(<TraceResult loaded={{ state: 'error', target, message: 'forbidden' }} />);
+    expect(markup).toContain('role="alert"');
+    expect(textOf(markup)).toContain('forbidden');
+  });
+
+  it('renders a loaded trace', () => {
+    const trace = fixtureTrace('healthy.json');
+    expect(textOf(renderToStaticMarkup(<TraceResult loaded={{ state: 'trace', trace, notices: [] }} />))).toContain('Ready.');
+  });
+});

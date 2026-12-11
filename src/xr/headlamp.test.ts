@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   describeError,
+  httpStatus,
   headlampClusterReader,
   headlampPluginLib,
   LIST_PATH,
@@ -67,6 +68,28 @@ describe('headlampClusterReader', () => {
     await expect(reader.list('apps', 'v1', 'Deployment')).rejects.toThrow('forbidden');
   });
 
+  it('reads one object below the kind\'s list path, namespaced or cluster-wide', async () => {
+    const proxy = fakeApiProxy({
+      '/apis/apps/v1': DEPLOYMENTS,
+      '/apis/apps/v1/namespaces/demo/deployments/demo-app': { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'demo-app' } },
+      '/api/v1': SERVICES,
+      '/api/v1/services/ingress': { apiVersion: 'v1', kind: 'Service', metadata: { name: 'ingress', namespace: 'default' } },
+    });
+    const reader = headlampClusterReader(proxy);
+
+    const namespaced = await reader.get('apps', 'v1', 'Deployment', 'demo', 'demo-app');
+    const clusterWide = await reader.get('', 'v1', 'Service', undefined, 'ingress');
+
+    expect(namespaced.metadata.name).toBe('demo-app');
+    expect(clusterWide.metadata.name).toBe('ingress');
+    expect(proxy.requests).toEqual([
+      '/apis/apps/v1',
+      '/apis/apps/v1/namespaces/demo/deployments/demo-app',
+      '/api/v1',
+      '/api/v1/services/ingress',
+    ]);
+  });
+
   it('resolves to an empty list for a body without items', async () => {
     const proxy = fakeApiProxy({ '/api/v1': SERVICES, '/api/v1/services': { kind: 'ServiceList' } });
     expect(await headlampClusterReader(proxy).list('', 'v1', 'Service')).toEqual([]);
@@ -78,6 +101,17 @@ describe('describeError', () => {
     expect(describeError(new Error('boom'))).toBe('boom');
     expect(describeError({ status: 403, message: 'forbidden' })).toBe('forbidden');
     expect(describeError('nope')).toBe('nope');
+  });
+});
+
+describe('httpStatus', () => {
+  it('reads the HTTP status of a failed request from its status, code or message', () => {
+    expect(httpStatus({ status: 404 })).toBe(404);
+    expect(httpStatus({ code: '403' })).toBe(403);
+    expect(httpStatus(new Error('toys.example.org "box" not found'))).toBe(404);
+    expect(httpStatus(new Error('deployments.apps is forbidden'))).toBe(403);
+    expect(httpStatus(new Error('boom'))).toBeUndefined();
+    expect(httpStatus('nope')).toBeUndefined();
   });
 });
 
