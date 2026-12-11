@@ -161,7 +161,7 @@ function TopologyNode({
       <rect x={box.x} y={box.y} width={box.width} height={box.height} rx={10} fill={surface} stroke={hairline} />
       <rect x={box.x} y={box.y} width={4} height={box.height} fill={colors.accent} clipPath={`url(#${clipId})`} />
       <text x={textX} y={box.y + 22} style={{ ...styles.kind, fontFamily: fontSans }}>
-        {truncate(node.kind.toUpperCase(), 22)}
+        {truncate((node.kind ?? '').toUpperCase(), 22)}
       </text>
       <g style={{ color: colors.text }}>
         <rect

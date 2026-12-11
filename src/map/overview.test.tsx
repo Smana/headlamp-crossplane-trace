@@ -5,6 +5,7 @@ import { buildTrace } from '../trace/build';
 import { rollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject } from '../trace/types';
 import { MapGraphOverview } from './overview';
+import type { CrossplaneMapNode } from './source';
 import { buildMapGraph } from './source';
 
 interface Fixture {
@@ -159,6 +160,24 @@ describe('MapGraphOverview diagram', () => {
     for (const stack of stacks) {
       expect(stack.endsWith('Roboto, sans-serif') || stack.endsWith('Consolas, monospace')).toBe(true);
     }
+  });
+
+  it('draws a card for a node whose object came without a kind, instead of throwing', () => {
+    const fixture = loadFixture('healthy.json');
+    const root = fixture.objects.find((object) => object.kind === 'App')!;
+    const graph = buildMapGraph([rollup(buildTrace(root, fixture.objects, fixture.events))]);
+    const service = graph.nodes.find((node) => node.kind === 'Service')!;
+    // The node as a malformed object leaves it after a JSON round trip: present, without its kind.
+    const malformed = JSON.parse(
+      JSON.stringify(graph.nodes.map((node) => (node === service ? { ...node, kind: undefined } : node)))
+    ) as CrossplaneMapNode[];
+
+    const markup = renderToStaticMarkup(<MapGraphOverview graph={{ ...graph, nodes: malformed }} />);
+
+    expect(markup).toContain(`data-topology-node="${service.id}"`);
+    // The card is drawn with its name, an empty kind line, and a label that names it without a kind.
+    expect(markup).toMatch(/letter-spacing:0\.08em;fill:#64748b[^>]*><\/text>/);
+    expect(markup).toContain(`aria-label="undefined/${service.name} in ${service.namespace}, ready"`);
   });
 
   it('shows an empty graph without a diagram', () => {
