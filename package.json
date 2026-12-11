@@ -12,7 +12,8 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "storybook": "storybook dev -p 6006",
-    "storybook-build": "storybook build -o storybook-static"
+    "storybook-build": "storybook build -o storybook-static",
+    "build": "vite build --config vite.plugin.config.ts"
   },
   "dependencies": {
     "react": "^19.3.1",
