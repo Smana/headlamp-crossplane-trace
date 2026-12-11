@@ -255,8 +255,11 @@ export function headlampClusterReader(proxy: HeadlampApiProxy): ClusterReader {
 
   return {
     async list(group, version, kind, namespace) {
+      const apiVersion = group === '' ? version : `${group}/${version}`;
       const body = await proxy.request(listPath(await pluralOf(group, version, kind), group, version, namespace));
-      return listItems(body);
+      // A Kubernetes List puts `apiVersion` and `kind` on its envelope alone, not on each item.
+      // Without them no item matches a `spec.crossplane.resourceRefs` entry, so each gets the listed kind's.
+      return listItems(body).map((item) => ({ ...item, apiVersion: item.apiVersion || apiVersion, kind: item.kind || kind }));
     },
     async get(group, version, kind, namespace, name) {
       const path = listPath(await pluralOf(group, version, kind), group, version, namespace);

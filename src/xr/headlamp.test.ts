@@ -94,6 +94,31 @@ describe('headlampClusterReader', () => {
     ]);
   });
 
+  it('gives each item the apiVersion and kind its List leaves out, without changing the body', async () => {
+    const bare = { metadata: { name: 'bare' } };
+    const typed = { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'typed' } };
+    const deployments = { apiVersion: 'apps/v1', kind: 'DeploymentList', items: [bare, typed] };
+    const services = { kind: 'ServiceList', items: [{ metadata: { name: 's' } }] };
+    const proxy = fakeApiProxy({
+      '/apis/apps/v1': DEPLOYMENTS,
+      '/apis/apps/v1/deployments': deployments,
+      '/api/v1': SERVICES,
+      '/api/v1/namespaces/demo/services': services,
+    });
+    const reader = headlampClusterReader(proxy);
+
+    expect(await reader.list('apps', 'v1', 'Deployment')).toEqual([
+      { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'bare' } },
+      typed,
+    ]);
+    expect(await reader.list('', 'v1', 'Service', 'demo')).toEqual([
+      { apiVersion: 'v1', kind: 'Service', metadata: { name: 's' } },
+    ]);
+    // The items are copied: the list body is left as the API sent it.
+    expect(deployments.items[0]).toBe(bare);
+    expect(services.items[0]).toEqual({ metadata: { name: 's' } });
+  });
+
   it('resolves to an empty list for a body without items', async () => {
     const proxy = fakeApiProxy({ '/api/v1': SERVICES, '/api/v1/services': { kind: 'ServiceList' } });
     expect(await headlampClusterReader(proxy).list('', 'v1', 'Service')).toEqual([]);
