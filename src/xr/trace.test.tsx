@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildTrace } from '../trace/build';
 import { rollup, type TraceRollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject } from '../trace/types';
-import { TraceResult, TraceView } from './trace';
+import type { HeadlampPluginLib } from './headlamp';
+import { TracePage, TraceResult, TraceView } from './trace';
 
 interface Fixture {
   description: string;
@@ -109,6 +110,63 @@ describe('TraceView', () => {
     expect(textOf(markup)).toContain('Could not list events: forbidden');
     expect(markup).toContain('Back to composite resources');
     expect(renderToStaticMarkup(<TraceView trace={fixtureTrace('healthy.json')} />)).not.toContain('Back to composite resources');
+  });
+});
+
+describe('TracePage', () => {
+  const params = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+
+  /** A Headlamp library that answers no cluster request, with the router Headlamp v0.45 gives a page. */
+  function headlamp(options: { useParams?: () => Record<string, string | undefined> } = {}): HeadlampPluginLib {
+    return {
+      registerSidebarEntry() {},
+      registerRoute() {},
+      ApiProxy: { request: async () => ({ items: [] }) },
+      ...(options.useParams ? { ReactRouter: { useHistory: () => ({ push() {} }), useParams: options.useParams } } : {}),
+    };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the composite resource from useParams() when the route is rendered without a match', () => {
+    const markup = renderToStaticMarkup(<TracePage lib={headlamp({ useParams: () => params })} />);
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain('Loading the trace of App demo-app');
+  });
+
+  it('reads the composite resource from the page path when there is no match and no useParams()', () => {
+    for (const pathname of ['/c/prod/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app', '/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app']) {
+      vi.stubGlobal('window', { location: { pathname } });
+      expect(textOf(renderToStaticMarkup(<TracePage lib={headlamp()} />))).toContain('Loading the trace of App demo-app');
+    }
+  });
+
+  it('asks for a composite resource when neither a match, useParams() nor the page path names one', () => {
+    vi.stubGlobal('window', { location: { pathname: '/c/prod/crossplane' } });
+    expect(renderToStaticMarkup(<TracePage lib={headlamp()} />)).toContain('open a composite resource');
+    expect(
+      renderToStaticMarkup(<TracePage lib={headlamp({ useParams: () => ({ group: 'g' }) })} match={{ params: {} }} />)
+    ).toContain('open a composite resource');
+  });
+
+  it('prefers useParams(), then the match, over the page path', () => {
+    const pathname = '/c/prod/crossplane/trace/platform.example.io/v1alpha1/App/demo/from-path';
+    vi.stubGlobal('window', { location: { pathname } });
+
+    const fromMatch = renderToStaticMarkup(
+      <TracePage lib={headlamp({ useParams: () => ({}) })} match={{ params: { ...params, name: 'from-match' } }} />
+    );
+    const fromHook = renderToStaticMarkup(
+      <TracePage
+        lib={headlamp({ useParams: () => ({ ...params, name: 'from-hook' }) })}
+        match={{ params: { ...params, name: 'from-match' } }}
+      />
+    );
+
+    expect(textOf(fromMatch)).toContain('Loading the trace of App from-match');
+    expect(textOf(fromHook)).toContain('Loading the trace of App from-hook');
   });
 });
 

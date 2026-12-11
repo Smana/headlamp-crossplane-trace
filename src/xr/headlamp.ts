@@ -49,9 +49,21 @@ export interface HeadlampApiProxy {
   request(path: string): Promise<unknown>;
 }
 
-/** Headlamp's react-router, which the list uses to navigate to the trace route. */
+/** Headlamp's react-router, which the pages use to navigate and to read their route. */
 export interface HeadlampRouter {
   useHistory(): { push(path: string): void };
+  /**
+   * React Router v5's `useParams`: the parameters of the route that rendered
+   * the page. Headlamp v0.45 renders a registered route without `props.match`,
+   * so the trace page reads them here first.
+   */
+  useParams?(): Record<string, string | undefined>;
+}
+
+/** Headlamp's `Utils`, as far as the plugin uses it. */
+export interface HeadlampUtils {
+  /** The cluster of the page Headlamp is on: the `<cluster>` of `/c/<cluster>/`, `undefined` outside a cluster. */
+  getCluster?(): string | undefined;
 }
 
 /** The members of Headlamp's `pluginLib` the plugin uses. */
@@ -60,6 +72,7 @@ export interface HeadlampPluginLib {
   registerRoute(route: HeadlampRoute): void;
   ApiProxy: HeadlampApiProxy;
   ReactRouter?: HeadlampRouter;
+  Utils?: HeadlampUtils;
 }
 
 /** The sidebar entry the plugin registers. */
@@ -102,6 +115,98 @@ export function registerPlugin(
   });
   lib.registerRoute({ path: LIST_PATH, exact: true, sidebar: SIDEBAR_NAME, component: pages.list });
   lib.registerRoute({ path: TRACE_ROUTE, sidebar: SIDEBAR_NAME, component: pages.trace });
+}
+
+/**
+ * The cluster of the page the plugin is on. Headlamp keeps each cluster's
+ * pages under `/c/<cluster>/`, and a path the plugin navigates to needs that
+ * prefix or Headlamp answers with its 404 page. The cluster comes from
+ * Headlamp's `Utils.getCluster()`, and, when the library does not offer it,
+ * from the page's own path. `undefined` when no cluster is selected.
+ */
+export function currentCluster(utils: HeadlampUtils | undefined, pathname: string | undefined = pagePath()): string | undefined {
+  const fromHeadlamp = utils?.getCluster?.();
+  if (fromHeadlamp) {
+    return fromHeadlamp;
+  }
+  return /^\/c\/([^/]+)(?:\/|$)/.exec(pathname ?? '')?.[1];
+}
+
+/**
+ * An in-app path such as `/crossplane` as the plugin navigates to it inside
+ * Headlamp: under `/c/<cluster>` when a cluster is selected, as it is when
+ * none is. Registered routes are not prefixed: Headlamp adds the cluster to
+ * the routes it matches. Only paths given to the router need it.
+ */
+export function clusterPath(lib: Pick<HeadlampPluginLib, 'Utils'>, path: string): string {
+  const cluster = currentCluster(lib.Utils);
+  return cluster === undefined ? path : `/c/${cluster}${path}`;
+}
+
+/** The path of the page the plugin is on, in a browser; `undefined` anywhere else, such as a test. */
+function pagePath(): string | undefined {
+  return typeof window === 'undefined' ? undefined : window.location.pathname;
+}
+
+/**
+ * The parameters of the trace route, `TRACE_ROUTE`, of the page the plugin is
+ * on: `group`, `version`, `kind`, `namespace` and `name`.
+ *
+ * The first source that names all five is used: what React Router's
+ * `useParams()` gave, then the `match` React Router v5 passed to the route
+ * component, then the page's path `/crossplane/trace/:group/:version/:kind/:namespace/:name`,
+ * with or without its `/c/<cluster>` prefix, whose segments are decoded the
+ * way React Router decodes route parameters. `undefined` when none of them
+ * names a resource.
+ */
+export function traceRouteParams(
+  hookParams: Readonly<Record<string, string | undefined>> | undefined,
+  matchParams: Readonly<Record<string, string | undefined>> | undefined,
+  pathname: string | undefined = pagePath()
+): Record<string, string> | undefined {
+  for (const params of [hookParams, matchParams, paramsOfPath(pathname)]) {
+    const named = traceParamsOf(params);
+    if (named) {
+      return named;
+    }
+  }
+  return undefined;
+}
+
+/** The five parameters of the trace route, when `params` names all of them; `undefined` otherwise. */
+function traceParamsOf(params: Readonly<Record<string, string | undefined>> | undefined): Record<string, string> | undefined {
+  const group = params?.group;
+  const version = params?.version;
+  const kind = params?.kind;
+  const namespace = params?.namespace;
+  const name = params?.name;
+  return group && version && kind && namespace && name ? { group, version, kind, namespace, name } : undefined;
+}
+
+/**
+ * The trace route's parameters as spelled in `pathname`, or `undefined` when
+ * it is not that route. Each segment is decoded the way React Router decodes
+ * a route parameter, since `traceRoute` encodes them.
+ */
+function paramsOfPath(pathname: string | undefined): Record<string, string> | undefined {
+  // The group may be empty, for a composite kind served in the core group.
+  const segments = /^\/(?:c\/[^/]+\/)?crossplane\/trace\/([^/]*)\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)\/?$/.exec(
+    pathname ?? ''
+  );
+  if (!segments) {
+    return undefined;
+  }
+  const [group, version, kind, namespace, name] = segments.slice(1).map(decodeSegment);
+  return { group, version, kind, namespace, name };
+}
+
+/** One path segment as React Router gives a route parameter; a segment that is not valid percent-encoding is kept as spelled. */
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
 }
 
 /**

@@ -1,5 +1,7 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterEach, afterAll, describe, expect, it, vi } from 'vitest';
 import {
+  clusterPath,
+  currentCluster,
   describeError,
   httpStatus,
   headlampClusterReader,
@@ -7,6 +9,7 @@ import {
   LIST_PATH,
   registerPlugin,
   SIDEBAR_NAME,
+  traceRouteParams,
   type HeadlampApiProxy,
   type HeadlampRoute,
   type HeadlampSidebarEntry,
@@ -93,6 +96,82 @@ describe('headlampClusterReader', () => {
   it('resolves to an empty list for a body without items', async () => {
     const proxy = fakeApiProxy({ '/api/v1': SERVICES, '/api/v1/services': { kind: 'ServiceList' } });
     expect(await headlampClusterReader(proxy).list('', 'v1', 'Service')).toEqual([]);
+  });
+});
+
+describe('currentCluster', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('is the cluster Headlamp reports for the page', () => {
+    expect(currentCluster({ getCluster: () => 'prod' }, '/c/other/crossplane')).toBe('prod');
+    expect(currentCluster({ getCluster: () => undefined })).toBeUndefined();
+    expect(currentCluster(undefined, '/crossplane')).toBeUndefined();
+  });
+
+  it('comes from the /c/<cluster>/ of the page path when Headlamp gives no cluster', () => {
+    expect(currentCluster(undefined, '/c/prod/crossplane')).toBe('prod');
+    expect(currentCluster(undefined, '/c/prod')).toBe('prod');
+    expect(currentCluster({ getCluster: () => '' }, '/c/prod/crossplane/trace/g/v1/App/demo/a')).toBe('prod');
+  });
+});
+
+describe('clusterPath', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('puts /c/<cluster> in front of a path the plugin navigates to', () => {
+    expect(clusterPath({ Utils: { getCluster: () => 'prod' } }, LIST_PATH)).toBe('/c/prod/crossplane');
+    expect(clusterPath({ Utils: { getCluster: () => 'prod' } }, '/crossplane/trace/g/v1/App/demo/a')).toBe(
+      '/c/prod/crossplane/trace/g/v1/App/demo/a'
+    );
+  });
+
+  it('reads the cluster from the page path when the library has no Utils', () => {
+    vi.stubGlobal('window', { location: { pathname: '/c/prod/crossplane' } });
+    expect(clusterPath({}, LIST_PATH)).toBe('/c/prod/crossplane');
+  });
+
+  it('leaves the path as it is when no cluster is selected', () => {
+    expect(clusterPath({ Utils: { getCluster: () => undefined } }, LIST_PATH)).toBe('/crossplane');
+    expect(clusterPath({}, LIST_PATH)).toBe('/crossplane');
+  });
+});
+
+describe('traceRouteParams', () => {
+  const params = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+
+  it('prefers what useParams() gave, then the match the route was rendered with', () => {
+    expect(traceRouteParams(params, { ...params, name: 'from-match' }, '/crossplane')).toEqual(params);
+    expect(traceRouteParams(undefined, params, '/crossplane')).toEqual(params);
+  });
+
+  it('moves on to the next source when one leaves a parameter out', () => {
+    const partial = { ...params, name: undefined };
+    expect(traceRouteParams(partial, params, '/crossplane')).toEqual(params);
+    expect(traceRouteParams({}, {}, '/c/prod/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app')).toEqual(params);
+    expect(traceRouteParams({}, {}, '/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app')).toEqual(params);
+  });
+
+  it('decodes the segments of the page path the way React Router decodes route parameters', () => {
+    expect(traceRouteParams(undefined, undefined, '/crossplane/trace/g/v1/App/demo/a%20b')).toEqual({
+      group: 'g',
+      version: 'v1',
+      kind: 'App',
+      namespace: 'demo',
+      name: 'a b',
+    });
+    // Not valid percent-encoding: kept as spelled, for the not-found message to name.
+    expect(traceRouteParams(undefined, undefined, '/crossplane/trace/g/v1/App/demo/a%20%zz')?.name).toBe('a%20%zz');
+  });
+
+  it('is undefined when no source names a composite resource', () => {
+    expect(traceRouteParams(undefined, undefined, '/c/prod/crossplane')).toBeUndefined();
+    expect(traceRouteParams(undefined, undefined, '/c/prod/crossplane/trace/g/v1/App/demo')).toBeUndefined();
+    expect(traceRouteParams(undefined, undefined, '/crossplane/trace/g/v1/App/demo/a/extra')).toBeUndefined();
+    expect(traceRouteParams({}, {}, undefined)).toBeUndefined();
   });
 });
 

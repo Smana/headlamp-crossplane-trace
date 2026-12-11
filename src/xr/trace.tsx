@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { isFailingStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
 import type { K8sEvent } from '../trace/types';
-import { describeError, headlampClusterReader, LIST_PATH, type ClusterReader, type HeadlampPluginLib, type HeadlampRouter } from './headlamp';
+import {
+  clusterPath,
+  describeError,
+  headlampClusterReader,
+  LIST_PATH,
+  traceRouteParams,
+  type ClusterReader,
+  type HeadlampPluginLib,
+  type HeadlampRouter,
+} from './headlamp';
 import { StatusChip } from './list';
 import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './trace-loader';
 
@@ -23,11 +32,16 @@ export interface TraceViewProps {
   onBack?: () => void;
 }
 
-/** The component a route registers: React Router passes it the route's `match`. */
+/** The props the entrypoint passes to the trace page for the route component it registered. */
 export interface TracePageProps {
   /** Headlamp's plugin library, which the entrypoint read from `globalThis.pluginLib`. */
   lib: HeadlampPluginLib;
-  /** The trace route's `match`, whose `params` are `group`, `version`, `kind`, `namespace` and `name`. */
+  /**
+   * The trace route's `match`, whose `params` are `group`, `version`, `kind`,
+   * `namespace` and `name`, as React Router v5 passes it. Headlamp v0.45
+   * renders the route without it, so the page reads the parameters from
+   * `useParams()` and from the page's path as well.
+   */
   match?: { params: Record<string, string> };
 }
 
@@ -191,7 +205,10 @@ function WarningEvent({ event }: { event: K8sEvent }) {
 
 /** The live trace page: reads the route, loads the trace through Headlamp and renders `TraceView`. */
 export function TracePage({ lib, match }: TracePageProps) {
-  const params = match?.params;
+  // A hook of Headlamp's router, called on every render like any hook: the
+  // library does not change between the renders of a page.
+  const hookParams = lib.ReactRouter?.useParams?.();
+  const params = useMemo(() => traceRouteParams(hookParams, match?.params), [hookParams, match?.params]);
   const reader = useMemo(() => headlampClusterReader(lib.ApiProxy), [lib]);
   const target = useMemo(() => traceTarget(params), [params]);
 
@@ -202,7 +219,7 @@ export function TracePage({ lib, match }: TracePageProps) {
       </p>
     );
   }
-  return <LoadingTracePage key={traceKey(target)} reader={reader} target={target} router={lib.ReactRouter} />;
+  return <LoadingTracePage key={traceKey(target)} reader={reader} target={target} lib={lib} />;
 }
 
 /** The route of one composite resource as one string, to key the page's state by it. */
@@ -213,12 +230,12 @@ function traceKey(target: TraceTarget): string {
 interface LoadingTracePageProps {
   reader: ClusterReader;
   target: TraceTarget;
-  /** Headlamp's router, which gives the page its back button; absent outside Headlamp. */
-  router?: HeadlampRouter;
+  /** Headlamp's library, which gives the page its back button through its router; absent outside Headlamp. */
+  lib: HeadlampPluginLib;
 }
 
 /** Loads the trace of `target` once and shows the result. Its parent keys it by the route. */
-function LoadingTracePage({ reader, target, router }: LoadingTracePageProps) {
+function LoadingTracePage({ reader, target, lib }: LoadingTracePageProps) {
   const [loaded, setLoaded] = useState<LoadedTrace | null>(null);
 
   useEffect(() => {
@@ -247,14 +264,15 @@ function LoadingTracePage({ reader, target, router }: LoadingTracePageProps) {
       </p>
     );
   }
-  return <TraceResult loaded={loaded} router={router} />;
+  return <TraceResult loaded={loaded} lib={lib} />;
 }
 
 /** The loaded trace, or why there is none. */
-export function TraceResult({ loaded, router }: { loaded: LoadedTrace; router?: HeadlampRouter }) {
+export function TraceResult({ loaded, lib }: { loaded: LoadedTrace; lib?: HeadlampPluginLib }) {
   if (loaded.state === 'trace') {
-    if (router) {
-      return <NavigatingTraceView trace={loaded.trace} notices={loaded.notices} router={router} />;
+    const router = lib?.ReactRouter;
+    if (lib && router) {
+      return <NavigatingTraceView trace={loaded.trace} notices={loaded.notices} lib={{ ...lib, ReactRouter: router }} />;
     }
     return <TraceView trace={loaded.trace} notices={loaded.notices} />;
   }
@@ -271,9 +289,9 @@ export function TraceResult({ loaded, router }: { loaded: LoadedTrace; router?: 
 }
 
 /** The trace view with its back button wired to Headlamp's router. Rendered only inside Headlamp, where the router exists. */
-function NavigatingTraceView({ trace, notices, router }: { trace: TraceRollup; notices: string[]; router: HeadlampRouter }) {
-  const history = router.useHistory();
-  return <TraceView trace={trace} notices={notices} onBack={() => history.push(LIST_PATH)} />;
+function NavigatingTraceView({ trace, notices, lib }: { trace: TraceRollup; notices: string[]; lib: HeadlampPluginLib & { ReactRouter: HeadlampRouter } }) {
+  const history = lib.ReactRouter.useHistory();
+  return <TraceView trace={trace} notices={notices} onBack={() => history.push(clusterPath(lib, LIST_PATH))} />;
 }
 
 const styles: Record<string, CSSProperties> = {
