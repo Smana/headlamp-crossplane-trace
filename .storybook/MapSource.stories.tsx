@@ -20,7 +20,7 @@ function graphOf(fixture: Fixture): CrossplaneMapGraph {
   return buildMapGraph([rollup(buildTrace(root, fixture.objects, fixture.events))]);
 }
 
-/** The graph as the map source builds it for Headlamp, drawn as a plain overview. */
+/** The graph as the map source builds it for Headlamp, drawn as a topology diagram. */
 const meta = {
   title: 'Crossplane Trace/MapSource',
   component: MapGraphOverview,
