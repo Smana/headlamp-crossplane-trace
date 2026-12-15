@@ -1,7 +1,8 @@
 import type { ComponentType } from 'react';
 import { useParams } from 'react-router-dom';
+import type { TraceTarget } from '../data/useTrace';
 import type { K8sObject } from '../trace/types';
-import { TRACE_ROUTE } from './rows';
+import { TRACE_ROUTE, traceRoute } from './rows';
 
 /**
  * The few Headlamp plugin APIs this plugin uses, typed structurally.
@@ -143,6 +144,60 @@ export const SIDEBAR_ICON_DATA: HeadlampIconifyIconData = {
 export const LIST_PATH = '/crossplane';
 
 /**
+ * What the trace route spells in its `:namespace` segment for a `Cluster`
+ * composite, which has no namespace.
+ *
+ * The plugin registers one trace route, `TRACE_ROUTE`, whose `:namespace`
+ * segment has to match something: an empty segment (`App//name`) matches
+ * nothing and Headlamp answers with its 404 page. `_cluster` is not a valid
+ * namespace name, so it can never be the namespace of a `Namespaced`
+ * composite; `traceTargetOf` reads it back as no namespace.
+ */
+export const CLUSTER_SCOPE = '_cluster';
+
+/** The identity of one composite resource as the trace route names it: `namespace` is `''` for a `Cluster` composite. */
+export interface TraceRouteTarget {
+  apiVersion: string;
+  kind: string;
+  namespace: string;
+  name: string;
+}
+
+/**
+ * The trace route of one composite resource: `traceRoute`, with `CLUSTER_SCOPE`
+ * in place of the empty namespace of a `Cluster` composite, so the route
+ * matches and the page knows the composite is cluster-scoped.
+ */
+export function traceRouteOf(target: TraceRouteTarget): string {
+  return traceRoute({ ...target, namespace: target.namespace === '' ? CLUSTER_SCOPE : target.namespace });
+}
+
+/**
+ * The composite resource the parameters of the trace route name, as `useTrace`
+ * reads it, or `null` when they name none: `group`, `version`, `kind` and
+ * `name` are needed, and the group may be empty for a kind served in the core
+ * group. A `namespace` that is absent, empty or `CLUSTER_SCOPE` is left out:
+ * the composite is cluster-scoped.
+ */
+export function traceTargetOf(params: Readonly<Record<string, string | undefined>> | undefined): TraceTarget | null {
+  const group = params?.group;
+  const version = params?.version;
+  const kind = params?.kind;
+  const namespace = params?.namespace;
+  const name = params?.name;
+  if (group === undefined || version === undefined || kind === undefined || name === undefined || version === '' || kind === '' || name === '') {
+    return null;
+  }
+  const namespaced = namespace !== undefined && namespace !== '' && namespace !== CLUSTER_SCOPE;
+  return {
+    apiVersion: group === '' ? version : `${group}/${version}`,
+    kind,
+    name,
+    ...(namespaced ? { namespace } : {}),
+  };
+}
+
+/**
  * Headlamp's plugin library, read from `globalThis.pluginLib`, or `null` when
  * it is not there or does not offer the registration functions.
  */
@@ -232,9 +287,10 @@ function pagePath(): string | undefined {
  * The trace route's `match`, as the route's component hands it to the trace
  * page: the parameters React Router's `useParams()` gives the route the
  * component is rendered on, which Headlamp's router decodes. Only the five of
- * `TRACE_ROUTE`, `group`, `version`, `kind`, `namespace` and `name`, are kept;
- * a route that leaves one out gives `{}`, which the page answers with its
- * request to open a composite resource.
+ * `TRACE_ROUTE`, `group`, `version`, `kind`, `namespace` and `name`, are kept,
+ * `namespace` being `CLUSTER_SCOPE` for a `Cluster` composite; a route that
+ * leaves one out gives `{}`, which the page answers with its request to open
+ * a composite resource.
  */
 export function useTraceRouteMatch(): NonNullable<HeadlampRouteProps['match']> {
   return { params: traceParamsOf(useParams()) ?? {} };
@@ -249,7 +305,7 @@ export function useTraceRouteMatch(): NonNullable<HeadlampRouteProps['match']> {
  * component, then the page's path `/crossplane/trace/:group/:version/:kind/:namespace/:name`,
  * with or without its `/c/<cluster>` prefix, whose segments are decoded the
  * way React Router decodes route parameters. `undefined` when none of them
- * names a resource.
+ * names a resource; `traceTargetOf` turns what they name into a target.
  */
 export function traceRouteParams(
   hookParams: Readonly<Record<string, string | undefined>> | undefined,
