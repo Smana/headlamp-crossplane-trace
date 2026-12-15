@@ -3,7 +3,7 @@
 #
 # Usage:
 #   scripts/checksum.sh                 # build the tarball if it is missing, print its sha256
-#   scripts/checksum.sh --no-build      # never build; fail when the tarball is missing
+#   scripts/checksum.sh --no-build      # never build; fail when the tarball is missing (combine with --verify / --update)
 #   scripts/checksum.sh --verify        # exit 0 when artifacthub-pkg.yml carries this sha256
 #   scripts/checksum.sh --update        # write this sha256 into artifacthub-pkg.yml
 #   scripts/checksum.sh --help
@@ -22,13 +22,29 @@ log() {
   echo "scripts/checksum.sh: ${*}" >&2
 }
 
+# Prints the value recorded for the checksum key in artifacthub-pkg.yml: the part of the first
+# non-comment line that starts with the key (after its indentation) that follows the key. Prints
+# nothing when the file has no such line.
+recorded_checksum() {
+  awk -v key="${CHECKSUM_KEY}" '
+    {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (line !~ /^#/ && index(line, key) == 1) {
+        print substr(line, length(key) + 1)
+        exit
+      }
+    }
+  ' "${ARTIFACTHUB_PKG}"
+}
+
 usage() {
   cat <<'EOF_HELP'
 Compute, print, verify or update the SHA-256 of the plugin tarball that `npm run package` builds.
 
 Usage:
   scripts/checksum.sh                 # build the tarball if it is missing, print its sha256
-  scripts/checksum.sh --no-build      # never build; fail when the tarball is missing
+  scripts/checksum.sh --no-build      # never build; fail when the tarball is missing (combine with --verify / --update)
   scripts/checksum.sh --verify        # exit 0 when artifacthub-pkg.yml carries this sha256
   scripts/checksum.sh --update        # write this sha256 into artifacthub-pkg.yml
   scripts/checksum.sh --help
@@ -44,10 +60,11 @@ json_field() {
     node -p 'JSON.parse(require("fs").readFileSync(process.env.PACKAGE_JSON_PATH, "utf8"))[process.env.PACKAGE_JSON_FIELD]' 2>/dev/null
 }
 
-mode="build"
+mode="print"      # print | verify | update
+build_missing="yes" # --no-build: never build; fail when the tarball is missing
 for arg in "$@"; do
   case "${arg}" in
-    --no-build) mode="none" ;;
+    --no-build) build_missing="no" ;;
     --verify) mode="verify" ;;
     --update) mode="update" ;;
     -h | --help)
@@ -91,12 +108,10 @@ build_tarball() {
 }
 
 if [[ ! -f "${tarball}" ]]; then
-  case "${mode}" in
-    none | verify | update)
-      log "${tarball##*/} not found. Run 'npm run build && npm run package' or scripts/checksum.sh first."
-      exit 1
-      ;;
-  esac
+  if [[ "${build_missing}" == "no" ]]; then
+    log "${tarball##*/} not found. Run 'npm run build && npm run package' or scripts/checksum.sh first."
+    exit 1
+  fi
   build_tarball
 fi
 
@@ -117,18 +132,19 @@ fi
 echo "${checksum}"
 
 case "${mode}" in
-  none | build) ;;
+  print) ;;
   verify | update)
     if [[ ! -f "${ARTIFACTHUB_PKG}" ]]; then
       log "${ARTIFACTHUB_PKG} not found."
       exit 1
     fi
-    checksum_line="$(grep -F "${CHECKSUM_KEY}" "${ARTIFACTHUB_PKG}" | head -n 1 || true)"
-    if [[ -z "${checksum_line}" ]]; then
+    recorded="$(recorded_checksum)"
+    if [[ -z "${recorded}" ]]; then
       log "${ARTIFACTHUB_PKG##*/} has no ${CHECKSUM_KEY% } annotation."
       exit 1
     fi
-    expected="${checksum_line#*"${CHECKSUM_KEY}"}"
+    expected="${recorded%%[[:space:]]#*}" # drop a trailing comment, if any
+    expected="${expected//[[:space:]]/}"
     expected="${expected#sha256:}"
     if [[ "${expected}" == "${checksum}" ]]; then
       log "${ARTIFACTHUB_PKG##*/} carries the checksum of ${tarball##*/}."
@@ -143,12 +159,24 @@ case "${mode}" in
 esac
 
 if [[ "${mode}" == "update" ]]; then
-  # Replace the value of the checksum key on its own line; keep the rest of the file byte for byte.
+  # Replace the value of the checksum key on its own line, whatever its indentation; keep every
+  # other byte of the file as it is.
   in_place="${ARTIFACTHUB_PKG}.tmp"
   awk -v key="${CHECKSUM_KEY}" -v value="sha256:${checksum}" '
-    index($0, key) == 1 { print key value; next }
-    { print }
+    {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      if (line !~ /^#/ && index(line, key) == 1) {
+        print substr($0, 1, length($0) - length(line)) key value
+        next
+      }
+      print
+    }
   ' "${ARTIFACTHUB_PKG}" >"${in_place}"
   mv "${in_place}" "${ARTIFACTHUB_PKG}"
+  if [[ "$(recorded_checksum)" != "sha256:${checksum}" ]]; then
+    log "could not write the checksum to ${ARTIFACTHUB_PKG##*/}."
+    exit 1
+  fi
   log "wrote sha256:${checksum} to ${ARTIFACTHUB_PKG##*/}."
 fi
