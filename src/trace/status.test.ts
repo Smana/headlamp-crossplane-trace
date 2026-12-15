@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildTrace, nodeId } from './build';
 import {
@@ -11,8 +12,6 @@ import {
 } from './status';
 import type { K8sCondition, K8sEvent, K8sObject, TraceNode } from './types';
 
-const FIXTURES_DIR = new URL('../../fixtures/', import.meta.url);
-
 interface Fixture {
   description: string;
   objects: K8sObject[];
@@ -20,7 +19,7 @@ interface Fixture {
 }
 
 function loadFixture(file: string): Fixture {
-  return JSON.parse(readFileSync(new URL(file, FIXTURES_DIR), 'utf8')) as Fixture;
+  return JSON.parse(readFileSync(resolve(import.meta.dirname, '../../fixtures', file), 'utf8')) as Fixture;
 }
 
 /** The injected clock: Tuesday, 15 December 2026, noon UTC. */
