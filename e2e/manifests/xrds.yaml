@@ -1,0 +1,77 @@
+# The two composite resource definitions of the e2e environment, in the v2 API.
+#
+# One `Namespaced` composite, `App`, whose composed resources live in the
+# composite's own namespace, and one `Cluster` composite, `ClusterApp`, whose
+# `spec.crossplane.resourceRefs` carry the namespace of each composed
+# resource. The plugin traces both.
+#
+# `x-kubernetes-preserve-unknown-fields: true` on `status` lets Crossplane
+# write its conditions there without the schema listing them.
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: apps.trace.example.io
+spec:
+  group: trace.example.io
+  scope: Namespaced
+  names:
+    kind: App
+    plural: apps
+  versions:
+    - name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                image:
+                  type: string
+                  description: The container image of the composed Deployment.
+                replicas:
+                  type: integer
+                  description: The number of replicas of the composed Deployment.
+                  default: 1
+                  minimum: 1
+                config:
+                  type: object
+                  description: The data of the composed ConfigMap.
+                  x-kubernetes-preserve-unknown-fields: true
+              required:
+                - image
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: clusterapps.trace.example.io
+spec:
+  group: trace.example.io
+  scope: Cluster
+  names:
+    kind: ClusterApp
+    plural: clusterapps
+  versions:
+    - name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                namespace:
+                  type: string
+                  description: The namespace the composed Namespace and ConfigMap live in.
+                config:
+                  type: object
+                  description: The data of the composed ConfigMap.
+                  x-kubernetes-preserve-unknown-fields: true
+              required:
+                - namespace
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
