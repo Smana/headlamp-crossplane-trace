@@ -6,9 +6,12 @@ import { runInNewContext } from 'node:vm';
 import * as React from 'react';
 import * as ReactJSX from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
+import * as ReactRouter from 'react-router-dom';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'vite';
+import type { Headlamp } from '@kinvolk/headlamp-plugin/lib';
 import packageJson from '../package.json';
+import type { CrossplaneTracePlugin } from './index';
 import { MAP_SOURCE_NAME, type CrossplaneMapSource } from './map/source';
 import {
   FALLBACK_SIDEBAR_ICON,
@@ -25,8 +28,13 @@ import { TRACE_ROUTE } from './xr/rows';
  * Builds `dist/main.js` with the Vite config `npm run build` uses, the one
  * `@kinvolk/headlamp-plugin` ships, and loads it the way Headlamp does: it
  * runs the bundle once as a plain script in a page where `pluginLib` is a
- * global, and never calls into the bundle afterwards.
+ * global, which hands the plugin to `Headlamp.registerPlugin`; Headlamp then
+ * calls the plugin's `initialize()` once, and never calls into the bundle
+ * again.
  */
+
+/** The id the entrypoint registers the plugin under. */
+const PLUGIN_ID = 'headlamp-crossplane-trace';
 
 /** The Vite config of `@kinvolk/headlamp-plugin`, which `npm run build` runs. */
 const VITE_CONFIG = 'node_modules/@kinvolk/headlamp-plugin/config/vite.config.mjs';
@@ -62,23 +70,32 @@ async function buildDist(): Promise<Dist> {
 
 /**
  * A Headlamp library that records what is registered and answers no cluster
- * request. Its `React` is the one the test hands it, as Headlamp hands a
- * plugin its own copy. It has `Iconify.addIcon` only when `iconify` asks for
- * it: a Headlamp without it gets the fallback sidebar icon.
+ * request. Its `React`, `ReactJSX` and `ReactRouter` are the ones the test
+ * hands it, as Headlamp hands a plugin its own copies, and its
+ * `Headlamp.registerPlugin` files the plugins the bundle hands it under their
+ * id, as Headlamp's page does. It has `Iconify.addIcon` only when `iconify`
+ * asks for it: a Headlamp without it gets the fallback sidebar icon.
  */
 function fakeHeadlamp(react: ReactNamespace, options: { iconify?: 'addIcon' | 'no-addIcon' } = {}) {
   const sidebar: HeadlampSidebarEntry[] = [];
   const routes: HeadlampRoute[] = [];
   const mapSources: CrossplaneMapSource[] = [];
   const icons: [name: string, data: HeadlampIconifyIconData][] = [];
+  const plugins = new Map<string, CrossplaneTracePlugin>();
   const withAddIcon = options.iconify === 'addIcon';
   const lib = {
+    Headlamp: {
+      registerPlugin(pluginId: string, plugin: CrossplaneTracePlugin) {
+        plugins.set(pluginId, plugin);
+      },
+    } satisfies Pick<typeof Headlamp, 'registerPlugin'>,
     registerSidebarEntry: (entry: HeadlampSidebarEntry) => sidebar.push(entry),
     registerRoute: (route: HeadlampRoute) => routes.push(route),
     registerMapSource: (source: CrossplaneMapSource) => mapSources.push(source),
     ApiProxy: { request: async () => ({ items: [] }) },
     React: react,
     ReactJSX,
+    ReactRouter,
     ...(withAddIcon
       ? {
           Iconify: {
@@ -92,7 +109,7 @@ function fakeHeadlamp(react: ReactNamespace, options: { iconify?: 'addIcon' | 'n
         ? { Iconify: {} }
         : {}),
   };
-  return { lib, sidebar, routes, mapSources, icons, withAddIcon };
+  return { lib, sidebar, routes, mapSources, icons, plugins, withAddIcon };
 }
 
 /** A `pluginLib.React`: the React object Headlamp's build exposes, whatever its shape. */
@@ -112,7 +129,7 @@ const REACT_SHAPES: [string, () => ReactNamespace][] = [
   ['an ES module namespace with a default export and the React exports beside it', () => ({ __esModule: true, ...React, ...rawReact() })],
 ];
 
-type Headlamp = ReturnType<typeof fakeHeadlamp>;
+type FakeHeadlamp = ReturnType<typeof fakeHeadlamp>;
 
 /**
  * Evaluates the bundle the way Headlamp loads a plugin: as a plain script in
@@ -126,7 +143,7 @@ function loadAsHeadlamp(source: string, pluginLib: unknown) {
   return context;
 }
 
-function expectRegisteredOnce(headlamp: Headlamp) {
+function expectRegisteredOnce(headlamp: FakeHeadlamp) {
   expect(headlamp.sidebar.map((entry) => entry.label)).toEqual(['Crossplane']);
   // The Crossplane logo where the library offered `Iconify.addIcon`, the fallback icon where it did not.
   expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([headlamp.withAddIcon ? SIDEBAR_ICON : FALLBACK_SIDEBAR_ICON]);
@@ -135,9 +152,24 @@ function expectRegisteredOnce(headlamp: Headlamp) {
   expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
 }
 
+/** The plugin the bundle handed to Headlamp, as the page's `registerPlugin` filed it. */
+function heldPlugin(headlamp: FakeHeadlamp): CrossplaneTracePlugin {
+  const plugin = headlamp.plugins.get(PLUGIN_ID);
+  if (!plugin) {
+    throw new Error(`The page holds no plugin named ${PLUGIN_ID}.`);
+  }
+  return plugin;
+}
+
 /** Renders a component the bundle registered, as React Router renders a route. */
 function render(component: HeadlampRoute['component'], props: { match?: { params: Record<string, string> } } = {}) {
   return renderToStaticMarkup(React.createElement(component, props));
+}
+
+/** Renders a component the bundle registered on the route Headlamp registered it at, under React Router as Headlamp renders it. */
+function renderOnRoute(component: HeadlampRoute['component'], path: string, route: string) {
+  const { MemoryRouter, Route } = ReactRouter;
+  return renderToStaticMarkup(React.createElement(MemoryRouter, { initialEntries: [path] }, React.createElement(Route, { path: route, component })));
 }
 
 /** What `npm run build` wrote, shared by the tests below so that it is built once. */
@@ -149,43 +181,55 @@ beforeAll(async () => {
 
 describe('dist/main.js', () => {
 
-  it('is the only file of dist/, and is one script that takes React from pluginLib and requires nothing', () => {
+  it('is the only file of dist/, and is one script that takes React and Headlamp from pluginLib and requires nothing', () => {
     expect(dist.files).toEqual(['main.js']);
     // A UMD module, as `@kinvolk/headlamp-plugin` builds it. Its CommonJS branch names
     // `require`, but Headlamp's page has no `module` to make it take that branch.
     expect(dist.main).toMatch(/^\(function\(/);
     expect(dist.main).toContain('pluginLib.ReactJSX');
     expect(dist.main).toContain('pluginLib.React');
+    // The plugin registers through Headlamp, and reads its route through Headlamp's React Router.
+    // Rollup names `pluginLib` once in the UMD wrapper and refers to it through a local inside the bundle.
+    expect(dist.main).toMatch(/\bpluginLib\.ReactRouter\b/);
+    expect(dist.main).toContain('.Headlamp.registerPlugin(');
     // React is read from `pluginLib.React` itself, never through a `default` it may not have.
     expect(dist.main).not.toMatch(/pluginLib\.React\.default/);
   });
 
-  it('registers the sidebar entry, the routes and the map source when Headlamp evaluates it, with no module system and nobody calling the bundle', () => {
+  it('hands Headlamp one plugin when it is evaluated, with no module system and nobody calling the bundle, and registers everything once Headlamp initializes it', () => {
     const headlamp = fakeHeadlamp(rawReact());
     const page = loadAsHeadlamp(dist.main, headlamp.lib);
 
     expect(runInNewContext('typeof module', page)).toBe('undefined');
     expect(runInNewContext('typeof require', page)).toBe('undefined');
     expect(runInNewContext('typeof define', page)).toBe('undefined');
+    expect([...headlamp.plugins.keys()]).toEqual([PLUGIN_ID]);
+    // Nothing is registered before Headlamp calls initialize(): the sidebar entry, the routes and the map source are Headlamp's to start.
+    expect(headlamp.sidebar).toEqual([]);
+    expect(headlamp.routes).toEqual([]);
+    expect(headlamp.mapSources).toEqual([]);
+
+    heldPlugin(headlamp).initialize();
     expectRegisteredOnce(headlamp);
     expect(headlamp.routes.map((route) => route.exact)).toEqual([true, undefined]);
     expect(headlamp.routes.every((route) => route.sidebar === SIDEBAR_NAME)).toBe(true);
   });
 
-  it('leaves initialize as the bundle global, and registers nothing more when it is called again', () => {
+  it('keeps one plugin on a page that evaluates the bundle twice, which registers everything once', () => {
     const headlamp = fakeHeadlamp(rawReact());
-    const page = loadAsHeadlamp(dist.main, headlamp.lib);
-    expectRegisteredOnce(headlamp);
-    // The bundle is a UMD module of its default export, so the global is `initialize` itself.
-    expect(typeof page.main).toBe('function');
-    (page.main as () => void)();
+    loadAsHeadlamp(dist.main, headlamp.lib);
+    loadAsHeadlamp(dist.main, headlamp.lib);
+
+    expect(headlamp.plugins.size).toBe(1);
+    heldPlugin(headlamp).initialize();
     expectRegisteredOnce(headlamp);
   });
 
-  it('registers nothing, without throwing, when the page has no library to register with', () => {
+  it('registers nothing, without throwing, when Headlamp has no library to register with', () => {
     const headlamp = fakeHeadlamp(rawReact());
     const noHeadlamp = { ...headlamp.lib, registerSidebarEntry: undefined, registerRoute: undefined };
     expect(() => loadAsHeadlamp(dist.main, noHeadlamp)).not.toThrow();
+    expect(() => heldPlugin(headlamp).initialize()).not.toThrow();
     expect(headlamp.sidebar).toEqual([]);
     expect(headlamp.routes).toEqual([]);
     expect(headlamp.mapSources).toEqual([]);
@@ -194,6 +238,7 @@ describe('dist/main.js', () => {
   it('carries the Crossplane logo in the bundle: it registers it with Iconify.addIcon, and nothing is fetched for it', () => {
     const headlamp = fakeHeadlamp(rawReact(), { iconify: 'addIcon' });
     loadAsHeadlamp(dist.main, headlamp.lib);
+    heldPlugin(headlamp).initialize();
 
     // The logo's paths are in the bundle itself: nothing is fetched for the icon.
     expect(dist.main).toContain(SIDEBAR_ICON);
@@ -214,6 +259,7 @@ describe('dist/main.js', () => {
   ] as const)('names the fallback icon of a Headlamp with %s, and registers no icon', (_, iconify) => {
     const headlamp = fakeHeadlamp(rawReact(), { iconify });
     loadAsHeadlamp(dist.main, headlamp.lib);
+    heldPlugin(headlamp).initialize();
 
     expect(headlamp.icons).toEqual([]);
     expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([FALLBACK_SIDEBAR_ICON]);
@@ -223,16 +269,18 @@ describe('dist/main.js', () => {
   });
 
   describe.each(REACT_SHAPES)('when Headlamp evaluates it as a script and pluginLib.React is %s', (_, react) => {
-    it('registers immediately, with no module and nobody calling initialize', () => {
+    it('hands Headlamp the plugin, which registers the sidebar entry, the routes and the map source once Headlamp initializes it', () => {
       const headlamp = fakeHeadlamp(react());
       loadAsHeadlamp(dist.main, headlamp.lib);
 
+      heldPlugin(headlamp).initialize();
       expectRegisteredOnce(headlamp);
     });
 
-    it('renders the list and the trace page it registered', () => {
+    it('renders the list and the trace page it registered, the trace page reading its route from React Router', () => {
       const headlamp = fakeHeadlamp(react());
       loadAsHeadlamp(dist.main, headlamp.lib);
+      heldPlugin(headlamp).initialize();
       const [list, trace] = headlamp.routes.map((route) => route.component);
       if (!list || !trace) {
         throw new Error('The bundle registered no list and trace component.');
@@ -241,9 +289,10 @@ describe('dist/main.js', () => {
       // No request has been answered yet, so both pages show that they are loading.
       expect(render(list)).toContain('Loading composite resources');
       expect(render(list)).toContain('<table');
-      expect(render(trace)).toContain('open a composite resource');
+      // Headlamp renders the route under its React Router, which gives the page its route parameters.
+      expect(renderOnRoute(trace, '/crossplane', '/crossplane')).toContain('open a composite resource');
       expect(
-        render(trace, { match: { params: { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' } } })
+        renderOnRoute(trace, '/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app', TRACE_ROUTE)
       ).toContain('Loading the trace of App demo-app');
     });
   });

@@ -1,3 +1,6 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter, Route } from 'react-router-dom';
 import { afterEach, afterAll, describe, expect, it, vi } from 'vitest';
 import {
   clusterPath,
@@ -13,11 +16,14 @@ import {
   SIDEBAR_ICON_DATA,
   SIDEBAR_NAME,
   traceRouteParams,
+  useTraceRouteMatch,
   type HeadlampApiProxy,
   type HeadlampIconifyIconData,
   type HeadlampRoute,
+  type HeadlampRouteProps,
   type HeadlampSidebarEntry,
 } from './headlamp';
+import { TRACE_ROUTE } from './rows';
 
 /** An `ApiProxy.request` that answers from a map keyed by path, and records the requests. */
 function fakeApiProxy(answers: Record<string, unknown>): HeadlampApiProxy & { requests: string[] } {
@@ -201,6 +207,31 @@ describe('traceRouteParams', () => {
     expect(traceRouteParams(undefined, undefined, '/c/prod/crossplane/trace/g/v1/App/demo')).toBeUndefined();
     expect(traceRouteParams(undefined, undefined, '/crossplane/trace/g/v1/App/demo/a/extra')).toBeUndefined();
     expect(traceRouteParams({}, {}, undefined)).toBeUndefined();
+  });
+});
+
+describe('useTraceRouteMatch', () => {
+  const params = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+
+  /** The `match` the hook gives the component React Router renders on `route` at `path`, under a router as Headlamp renders it. */
+  function matchOn(path: string, route: string = TRACE_ROUTE): HeadlampRouteProps['match'] {
+    let match: HeadlampRouteProps['match'] | undefined;
+    function Probe() {
+      match = useTraceRouteMatch();
+      return null;
+    }
+    renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: [path] }, createElement(Route, { path: route, component: Probe })));
+    return match;
+  }
+
+  it("gives the route's component the parameters React Router's useParams() reads from the route, decoded by the router", () => {
+    expect(matchOn('/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app')).toEqual({ params });
+    expect(matchOn('/crossplane/trace/platform.example.io/v1alpha1/App/demo/a%20b')).toEqual({ params: { ...params, name: 'a b' } });
+  });
+
+  it('gives empty parameters on a route that leaves one of the five out, so the page asks for a composite resource', () => {
+    expect(matchOn('/crossplane', '/crossplane')).toEqual({ params: {} });
+    expect(matchOn('/crossplane/trace/platform.example.io/v1alpha1/App', '/crossplane/trace/:group/:version/:kind')).toEqual({ params: {} });
   });
 });
 

@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterAll, describe, expect, it } from 'vitest';
-import initialize from './index';
+import { MemoryRouter, Route } from 'react-router-dom';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { Headlamp } from '@kinvolk/headlamp-plugin/lib';
+import { CrossplaneTracePlugin, PLUGIN_ID } from './index';
 import type { CrossplaneMapLib } from './map/source';
 import { MAP_SOURCE_NAME } from './map/source';
 import type { CrossplaneMapSource } from './map/source';
@@ -13,7 +15,25 @@ import {
   type HeadlampRoute,
   type HeadlampSidebarEntry,
 } from './xr/headlamp';
+import { TRACE_ROUTE } from './xr/rows';
 import { TracePage } from './xr/trace';
+
+/** The plugins Headlamp's page holds, by id: where the fake of `Headlamp.registerPlugin` files them. */
+const page = vi.hoisted(() => ({ plugins: new Map<string, CrossplaneTracePlugin>() }));
+
+/**
+ * The entrypoint registers through `Headlamp.registerPlugin` from
+ * `@kinvolk/headlamp-plugin/lib`. The SDK's module needs a browser (its store
+ * reads `localStorage`), so the test replaces it with the one member the
+ * entrypoint uses, shaped like the SDK's.
+ */
+vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
+  Headlamp: {
+    registerPlugin(pluginId: string, plugin: CrossplaneTracePlugin) {
+      page.plugins.set(pluginId, plugin);
+    },
+  } satisfies Pick<typeof Headlamp, 'registerPlugin'>,
+}));
 
 const global = globalThis as { pluginLib?: Partial<HeadlampPluginLib & CrossplaneMapLib> };
 const saved = global.pluginLib;
@@ -56,10 +76,24 @@ function fakeHeadlamp(options: { withMap?: boolean; iconify?: 'addIcon' | 'no-ad
 
 const ROUTES = ['/crossplane', '/crossplane/trace/:group/:version/:kind/:namespace/:name'];
 
-describe('initialize', () => {
-  it('registers the Crossplane logo, and names it as the sidebar icon, with the list route, the trace route and the map source', () => {
+/** The plugin the entrypoint handed to Headlamp, as Headlamp's page holds it. */
+function heldPlugin(): CrossplaneTracePlugin {
+  const plugin = page.plugins.get(PLUGIN_ID);
+  if (!plugin) {
+    throw new Error(`Headlamp's page holds no plugin named ${PLUGIN_ID}.`);
+  }
+  return plugin;
+}
+
+describe('the plugin entrypoint', () => {
+  it('hands Headlamp one plugin, under the id it is known by', () => {
+    expect([...page.plugins.keys()]).toEqual([PLUGIN_ID]);
+    expect(PLUGIN_ID).toBe('headlamp-crossplane-trace');
+  });
+
+  it('registers the Crossplane logo, and names it as the sidebar icon, with the list route, the trace route and the map source, when Headlamp initializes it', () => {
     const headlamp = fakeHeadlamp({ withMap: true, iconify: 'addIcon' });
-    initialize();
+    heldPlugin().initialize();
 
     expect(headlamp.icons).toEqual([[SIDEBAR_ICON, SIDEBAR_ICON_DATA]]);
     expect(headlamp.icons[0][1]).toMatchObject({ width: 900, height: 900 });
@@ -73,9 +107,9 @@ describe('initialize', () => {
 
   it('names the fallback icon, and registers no icon, in a Headlamp without Iconify.addIcon', () => {
     const withoutIconify = fakeHeadlamp();
-    initialize();
+    heldPlugin().initialize();
     const withoutAddIcon = fakeHeadlamp({ iconify: 'no-addIcon' });
-    initialize();
+    heldPlugin().initialize();
 
     for (const headlamp of [withoutIconify, withoutAddIcon]) {
       expect(headlamp.icons).toEqual([]);
@@ -87,15 +121,15 @@ describe('initialize', () => {
 
   it('still registers the sidebar entry and the routes in a Headlamp without registerMapSource', () => {
     const headlamp = fakeHeadlamp();
-    initialize();
+    heldPlugin().initialize();
 
     expect(headlamp.sidebar).toHaveLength(1);
     expect(headlamp.routes).toHaveLength(2);
   });
 
-  it('does nothing outside Headlamp', () => {
+  it('registers nothing, without throwing, when Headlamp has no library to register with', () => {
     delete global.pluginLib;
-    expect(() => initialize()).not.toThrow();
+    expect(() => heldPlugin().initialize()).not.toThrow();
   });
 });
 
@@ -103,11 +137,10 @@ describe('the trace route', () => {
   const route = (group: string, version: string, kind: string, namespace: string, name: string) => ({
     params: { group, version, kind, namespace, name },
   });
+  const params = ['platform.example.io', 'v1alpha1', 'App', 'demo', 'demo-app'] as const;
 
   it('names the composite resource it loads from the route parameters', () => {
-    const markup = renderToStaticMarkup(
-      <TracePage lib={fakeHeadlamp().lib} match={route('platform.example.io', 'v1alpha1', 'App', 'demo', 'demo-app')} />
-    );
+    const markup = renderToStaticMarkup(<TracePage lib={fakeHeadlamp().lib} match={route(...params)} />);
     expect(markup).toContain('role="status"');
     expect(markup).toContain('Loading the trace of App demo-app');
   });
@@ -116,5 +149,28 @@ describe('the trace route', () => {
     const markup = renderToStaticMarkup(<TracePage lib={fakeHeadlamp().lib} />);
     expect(markup).toContain('open a composite resource');
     expect(renderToStaticMarkup(<TracePage lib={fakeHeadlamp().lib} match={{ params: {} }} />)).toContain('open a composite resource');
+  });
+
+  it("reads the route's parameters from Headlamp's router, as React Router renders the registered route", () => {
+    const headlamp = fakeHeadlamp();
+    heldPlugin().initialize();
+    const trace = headlamp.routes[1]?.component;
+    if (!trace) {
+      throw new Error('The plugin registered no trace route.');
+    }
+
+    const onTraceRoute = (
+      <MemoryRouter initialEntries={[`/crossplane/trace/${params.join('/')}`]}>
+        <Route path={TRACE_ROUTE} component={trace} />
+      </MemoryRouter>
+    );
+    expect(renderToStaticMarkup(onTraceRoute)).toContain('Loading the trace of App demo-app');
+    expect(
+      renderToStaticMarkup(
+        <MemoryRouter initialEntries={['/crossplane']}>
+          <Route path="/crossplane" component={trace} />
+        </MemoryRouter>
+      )
+    ).toContain('open a composite resource');
   });
 });

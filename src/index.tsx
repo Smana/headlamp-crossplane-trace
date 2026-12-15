@@ -1,43 +1,51 @@
+import { Headlamp, type Plugin } from '@kinvolk/headlamp-plugin/lib';
 import { registerCrossplaneMapSource } from './map/source';
 import { CompositeResourceList } from './xr/list';
-import { headlampPluginLib, registerPlugin } from './xr/headlamp';
+import { headlampPluginLib, registerPlugin, useTraceRouteMatch, type HeadlampPluginLib } from './xr/headlamp';
 import { TracePage } from './xr/trace';
 
 /**
- * Headlamp plugin entrypoint. Headlamp loads the plugin bundle and exposes its
- * own library as `globalThis.pluginLib`. The bundle calls `initialize()` while
- * it is evaluated: `@kinvolk/headlamp-plugin` builds `main.js` as a UMD module
- * that Headlamp runs once as a plain script, and nothing in Headlamp calls the
- * bundle's default export afterwards.
+ * Headlamp plugin entrypoint. Headlamp runs the bundle once as a plain script,
+ * which hands the plugin to `Headlamp.registerPlugin`; Headlamp then calls the
+ * plugin's `initialize()` once, after it has loaded every plugin. Nothing else
+ * registers anything, so nothing guards against registering twice.
  *
- * It registers the `Crossplane` sidebar entry, the composite resource list at
- * `/crossplane`, the trace page at
+ * `initialize()` registers the `Crossplane` sidebar entry, the composite
+ * resource list at `/crossplane`, the trace page at
  * `/crossplane/trace/:group/:version/:kind/:namespace/:name`, and the map
  * source that draws every composite resource on Headlamp's map.
  */
 
-/** The Headlamp libraries this plugin has already registered with. */
-const registered = new WeakSet<object>();
+/** The id Headlamp files the plugin under. */
+export const PLUGIN_ID = 'headlamp-crossplane-trace';
 
-export default function initialize(): void {
-  const lib = headlampPluginLib();
-  if (!lib) {
-    // Not inside Headlamp (Storybook, tests): there is nothing to register with.
-    return;
+export class CrossplaneTracePlugin implements Plugin {
+  /**
+   * Registers with the Headlamp library, `globalThis.pluginLib`. Headlamp
+   * calls it with a `Registry` whose `registerSidebarItem` and `registerRoute`
+   * it deprecates in favour of the library's own `registerSidebarEntry`,
+   * `registerRoute` and `registerMapSource`, which `registerPlugin` and the map
+   * source call through the library. Outside Headlamp (Storybook, tests) there
+   * is no library, and nothing is registered.
+   */
+  initialize(): void {
+    const lib = headlampPluginLib();
+    if (!lib) {
+      return;
+    }
+    registerPlugin(lib, {
+      list: () => <CompositeResourceList lib={lib} />,
+      trace: () => <TraceRoute lib={lib} />,
+    });
+    // A Headlamp without `registerMapSource` gets no map source, and keeps the pages.
+    registerCrossplaneMapSource(lib);
   }
-  if (registered.has(lib)) {
-    // Already registered with this library: a second sidebar entry and a
-    // second copy of each route would only duplicate what Headlamp shows.
-    return;
-  }
-  registerPlugin(lib, {
-    list: () => <CompositeResourceList lib={lib} />,
-    // React Router v5 passes the route's `match` to the component.
-    trace: (props) => <TracePage lib={lib} match={props.match} />,
-  });
-  // A Headlamp without `registerMapSource` gets no map source, and keeps the pages.
-  registerCrossplaneMapSource(lib);
-  registered.add(lib);
 }
 
-initialize();
+/** The trace route's component: reads the route's parameters from Headlamp's router and shows the page. */
+function TraceRoute({ lib }: { lib: HeadlampPluginLib }) {
+  const match = useTraceRouteMatch();
+  return <TracePage lib={lib} match={match} />;
+}
+
+Headlamp.registerPlugin(PLUGIN_ID, new CrossplaneTracePlugin());
