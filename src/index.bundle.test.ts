@@ -7,6 +7,8 @@ import * as React from 'react';
 import * as ReactJSX from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as ReactRouter from 'react-router-dom';
+import * as MuiMaterial from '@mui/material';
+import * as MuiMaterialStyles from '@mui/material/styles';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'vite';
 import type { Headlamp } from '@kinvolk/headlamp-plugin/lib';
@@ -98,6 +100,8 @@ function fakeHeadlamp(react: ReactNamespace, options: { iconify?: 'addIcon' | 'n
     React: react,
     ReactJSX,
     ReactRouter,
+    // The MUI components the list is built from, as Headlamp's build exposes them to plugins.
+    MuiMaterial: { ...MuiMaterial, styles: MuiMaterialStyles },
     ...(withAddIcon
       ? {
           Iconify: {
@@ -137,10 +141,12 @@ type FakeHeadlamp = ReturnType<typeof fakeHeadlamp>;
  * Evaluates the bundle the way Headlamp loads a plugin: as a plain script in
  * a page whose only global is `pluginLib`. There is no CommonJS `module`, no
  * `require` and no AMD `define`, so the bundle's UMD wrapper takes its global
- * branch. Returns the page's global object.
+ * branch. `URLSearchParams` is the one other global a browser page has that
+ * the list reads (its filters live in the URL query) and a bare V8 context
+ * lacks. Returns the page's global object.
  */
 function loadAsHeadlamp(source: string, pluginLib: unknown) {
-  const context: Record<string, unknown> = { pluginLib };
+  const context: Record<string, unknown> = { pluginLib, URLSearchParams };
   runInNewContext(source, context);
   return context;
 }
@@ -167,9 +173,10 @@ function heldPlugin(headlamp: FakeHeadlamp): CrossplaneTracePlugin {
   return plugin;
 }
 
-/** Renders a component the bundle registered, as React Router renders a route. */
+/** Renders a component the bundle registered, as React Router renders a route: under a router, since the list's filters live in the URL. */
 function render(component: HeadlampRoute['component'], props: { match?: { params: Record<string, string> } } = {}) {
-  return renderToStaticMarkup(React.createElement(component, props));
+  const { MemoryRouter } = ReactRouter;
+  return renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(component, props)));
 }
 
 /** Renders a component the bundle registered on the route Headlamp registered it at, under React Router as Headlamp renders it. */
