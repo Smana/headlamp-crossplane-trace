@@ -147,7 +147,17 @@ export function CompositeResourceListView({
               onChange={(event) => write({ ...filter, query: event.target.value }, true)}
               sx={styles.search}
             />
-            <TextField select SelectProps={{ native: true }} size="small" label="Kind" value={filter.kind} onChange={(event) => write({ ...filter, kind: event.target.value })} sx={styles.select}>
+            {/* The label is shrunk even at `value=""`: the native select would otherwise draw "All kinds" over the label (seen on Headlamp 0.45). */}
+            <TextField
+              select
+              SelectProps={{ native: true }}
+              size="small"
+              label="Kind"
+              InputLabelProps={{ shrink: true }}
+              value={filter.kind}
+              onChange={(event) => write({ ...filter, kind: event.target.value })}
+              sx={styles.select}
+            >
               <option value="">All kinds</option>
               {filter.kind !== '' && !kinds.includes(filter.kind) && <option value={filter.kind}>{filter.kind}</option>}
               {kinds.map((value) => (
@@ -161,6 +171,7 @@ export function CompositeResourceListView({
               SelectProps={{ native: true }}
               size="small"
               label="Namespace"
+              InputLabelProps={{ shrink: true }}
               value={filter.namespace}
               onChange={(event) => write({ ...filter, namespace: event.target.value })}
               sx={styles.select}
