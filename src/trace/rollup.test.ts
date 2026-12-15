@@ -449,6 +449,272 @@ describe('rollup', () => {
     });
   });
 
+  describe('nine-state rollup', () => {
+    const AT = Date.parse('2026-12-10T13:15:54Z');
+    const READY = [condition('Ready', 'True'), condition('Synced', 'True', 'ReconcileSuccess')];
+
+    /** The `apiVersion` of each kind these tests compose, by kind. */
+    const API_VERSIONS: Record<string, string> = {
+      App: 'platform.example.io/v1alpha1',
+      Bucket: 'example.io/v1beta1',
+      Deployment: 'apps/v1',
+      Network: 'platform.example.io/v1alpha1',
+    };
+
+    /** The `spec.crossplane.resourceRefs` to the given kinds, all named `demo-app`. */
+    function refsTo(...kinds: string[]): NonNullable<K8sObject['spec']> {
+      return { crossplane: { resourceRefs: kinds.map((kind) => ({ apiVersion: API_VERSIONS[kind] ?? 'v1', kind, name: 'demo-app' })) } };
+    }
+
+    /** A composite that references the given kinds, all named `demo-app`. */
+    function compositeWith(conditions: K8sCondition[] | undefined, ...kinds: string[]): K8sObject {
+      return object(API_VERSIONS.App, 'App', conditions, { spec: refsTo(...kinds) });
+    }
+
+    /** A composite still being created: `Ready=False` with reason `Creating` since `AT`. */
+    function creatingApp(extra: Partial<K8sObject> = {}): K8sObject {
+      return object('platform.example.io/v1alpha1', 'App', [
+        { ...condition('Ready', 'False', 'Creating', 'Unready resources: deployment'), lastTransitionTime: new Date(AT).toISOString() },
+        condition('Synced', 'True', 'ReconcileSuccess'),
+      ], extra);
+    }
+
+    /** The same composite, paused through the annotation Crossplane reads. */
+    function pausedCreatingApp(refs: string[]): K8sObject {
+      return creatingApp({
+        metadata: { name: 'demo-app', namespace: 'demo', annotations: { 'crossplane.io/paused': 'true' } },
+        spec: refsTo(...refs),
+      });
+    }
+
+    it('is Ready at the root of healthy.json, with the conditionless children Unknown and no root cause', () => {
+      const { root } = rollupFixture('healthy.json');
+
+      expect(root.nodeStatus).toBe('Ready');
+      expect(root.ownNodeStatus).toBe('Ready');
+      expect(root.stale).toBe(false);
+      expect(root).not.toHaveProperty('rootCause');
+      expect(root.children.map((child) => [child.kind, child.ownNodeStatus, child.nodeStatus])).toEqual([
+        ['Deployment', 'Ready', 'Ready'],
+        ['HTTPRoute', 'Unknown', 'Unknown'],
+        ['ServiceAccount', 'Unknown', 'Unknown'],
+        ['Service', 'Unknown', 'Unknown'],
+      ]);
+      expect(root.children.every((child) => !('rootCause' in child))).toBe(true);
+    });
+
+    it('blames the failing Deployment of failing-managed.json', () => {
+      const { root } = rollupFixture('failing-managed.json');
+
+      expect(root.nodeStatus).toBe('Failing');
+      // The composite itself only says that it is still creating its resources.
+      expect(root.ownNodeStatus).toBe('Progressing');
+      expect(root.rootCause).toEqual({
+        nodeId: DEPLOYMENT_ID,
+        kind: 'Deployment',
+        name: 'demo-app',
+        namespace: 'demo',
+        nodeStatus: 'Failing',
+        status: 'failing',
+        reason: 'Failed',
+        message: 'Failed to pull image "ghcr.io/example/demo-app:v9.9.9": not found',
+        path: [ROOT_ID, DEPLOYMENT_ID],
+      });
+      expect(childOf(root, 'Deployment').rootCause).toMatchObject({ nodeId: DEPLOYMENT_ID, path: [ROOT_ID, DEPLOYMENT_ID] });
+    });
+
+    it('blames the missing HTTPRoute of missing-ref.json', () => {
+      const { root } = rollupFixture('missing-ref.json');
+
+      expect(root.nodeStatus).toBe('Missing');
+      expect(root.rootCause).toMatchObject({
+        nodeId: HTTPROUTE_ID,
+        kind: 'HTTPRoute',
+        nodeStatus: 'Missing',
+        status: 'missing',
+        reason: 'NotFound',
+        path: [ROOT_ID, HTTPROUTE_ID],
+      });
+    });
+
+    it('keeps a Ready parent Ready above children that are merely Unknown', () => {
+      const app = compositeWith(READY, 'Deployment', 'Service');
+      const deployment = object('apps/v1', 'Deployment', [condition('Available', 'True')]);
+      const { root } = rollup(buildTrace(app, [deployment, object('v1', 'Service')]));
+
+      expect(root.children.map((child) => child.nodeStatus)).toEqual(['Ready', 'Unknown']);
+      expect(root.nodeStatus).toBe('Ready');
+      expect(root).not.toHaveProperty('rootCause');
+    });
+
+    it('is Unknown for a root whose whole subtree is Unknown, without a root cause', () => {
+      const { root } = rollup(buildTrace(compositeWith(undefined, 'Service'), [object('v1', 'Service')]));
+
+      expect(root.ownNodeStatus).toBe('Unknown');
+      expect(root.nodeStatus).toBe('Unknown');
+      expect(root.stale).toBe(false);
+      expect(root).not.toHaveProperty('rootCause');
+    });
+
+    it('is Progressing, without a root cause, while the composite creates its resources', () => {
+      const { root } = rollup(buildTrace(creatingApp(), []));
+
+      expect(root.nodeStatus).toBe('Progressing');
+      expect(root).not.toHaveProperty('rootCause');
+    });
+
+    it('is Stuck, and its own root cause, once the composite has been creating its resources for longer than the threshold', () => {
+      const trace = buildTrace(creatingApp(), []);
+      const stuck = rollup(trace, { now: AT + 600_000 + 1 }).root;
+
+      expect(stuck.ownNodeStatus).toBe('Stuck');
+      expect(stuck.nodeStatus).toBe('Stuck');
+      expect(stuck.rootCause).toMatchObject({ nodeId: ROOT_ID, nodeStatus: 'Stuck', status: 'failing', reason: 'Creating', path: [ROOT_ID] });
+      // At the threshold exactly, and a millisecond under it, the node is still Progressing.
+      expect(rollup(trace, { now: AT + 600_000 }).root.nodeStatus).toBe('Progressing');
+      expect(rollup(trace, { now: AT + 599_999 }).root.nodeStatus).toBe('Progressing');
+    });
+
+    it('takes the stuck threshold from the options', () => {
+      const trace = buildTrace(creatingApp(), []);
+
+      expect(rollup(trace, { now: AT + 300_000 }).root.nodeStatus).toBe('Progressing');
+      expect(rollup(trace, { now: AT + 300_000, thresholdMs: 60_000 }).root.nodeStatus).toBe('Stuck');
+    });
+
+    it('is Paused for a paused composite, without a root cause', () => {
+      const { root } = rollup(buildTrace(pausedCreatingApp([]), []));
+
+      expect(root.ownNodeStatus).toBe('Paused');
+      expect(root.nodeStatus).toBe('Paused');
+      expect(root).not.toHaveProperty('rootCause');
+    });
+
+    it('still blames a failing child under a paused composite', () => {
+      const deployment = object('apps/v1', 'Deployment', [condition('Available', 'False', 'MinimumReplicasUnavailable')]);
+      const { root } = rollup(buildTrace(pausedCreatingApp(['Deployment']), [deployment]));
+
+      expect(root.ownNodeStatus).toBe('Paused');
+      expect(root.nodeStatus).toBe('Failing');
+      expect(root.rootCause).toMatchObject({ nodeId: DEPLOYMENT_ID, nodeStatus: 'Failing' });
+    });
+
+    it('is Deleting for a composite with a deletionTimestamp, shown as failing', () => {
+      const deleting = { ...object('platform.example.io/v1alpha1', 'App', READY), metadata: { name: 'demo-app', namespace: 'demo', deletionTimestamp: '2026-12-10T14:00:00Z' } } as K8sObject;
+      const { root } = rollup(buildTrace(deleting, []));
+
+      expect(root.ownNodeStatus).toBe('Deleting');
+      expect(root.nodeStatus).toBe('Deleting');
+      expect(root.rootCause).toMatchObject({ nodeId: ROOT_ID, nodeStatus: 'Deleting', status: 'failing', reason: 'Deleting', path: [ROOT_ID] });
+    });
+
+    it('is Forbidden for a composed resource the user may not read, shown as not-readable', () => {
+      const { root } = rollupFixture('missing-ref.json', new Set([HTTPROUTE_ID]));
+      const route = childOf(root, 'HTTPRoute');
+
+      expect(route.ownNodeStatus).toBe('Forbidden');
+      expect(route.nodeStatus).toBe('Forbidden');
+      expect(root.nodeStatus).toBe('Forbidden');
+      expect(root.rootCause).toMatchObject({ nodeId: HTTPROUTE_ID, nodeStatus: 'Forbidden', status: 'not-readable', reason: 'Forbidden' });
+    });
+
+    it('is Unknown, with the error text and no root cause, for a composed resource the API could not serve', () => {
+      const { root } = rollup({
+        id: nodeId('v1', 'Namespace', '', 'reader'),
+        apiVersion: 'v1',
+        kind: 'Namespace',
+        name: 'reader',
+        namespace: '',
+        presence: 'not-readable',
+        fetchError: { code: 500, message: 'internal server error' },
+        events: [],
+        children: [],
+      });
+
+      expect(root.ownNodeStatus).toBe('Unknown');
+      expect(root.nodeStatus).toBe('Unknown');
+      expect(root.rootCause).toBeUndefined();
+    });
+
+    it('marks a node stale, without changing its status, when its status describes an older generation', () => {
+      // Generation 3 of the Deployment, reported by a condition that observed generation 2.
+      const deployment = object('apps/v1', 'Deployment', [
+        { type: 'Available', status: 'True', observedGeneration: 2 },
+        { type: 'Progressing', status: 'True', observedGeneration: 3 },
+      ], { metadata: { name: 'demo-app', namespace: 'demo', generation: 3 } });
+      const { root } = rollup(buildTrace(compositeWith(READY, 'Deployment'), [deployment]));
+
+      expect(childOf(root, 'Deployment')).toMatchObject({ ownNodeStatus: 'Ready', nodeStatus: 'Ready', stale: true });
+      expect(root).not.toHaveProperty('rootCause');
+    });
+
+    it('marks every node above a stale one stale too', () => {
+      const deployment = object('apps/v1', 'Deployment', [{ type: 'Available', status: 'True', observedGeneration: 1 }], {
+        metadata: { name: 'demo-app', namespace: 'demo', generation: 2 },
+      });
+      const { root } = rollup(buildTrace(compositeWith(READY, 'Deployment'), [deployment]));
+
+      expect(root.stale).toBe(true);
+      expect(root.nodeStatus).toBe('Ready');
+    });
+
+    it('is not stale without a generation, as in the fixtures, or when the condition observed the current one', () => {
+      const current = object('apps/v1', 'Deployment', [{ type: 'Available', status: 'True', observedGeneration: 2 }], {
+        metadata: { name: 'demo-app', namespace: 'demo', generation: 2 },
+      });
+      const { root } = rollup(buildTrace(compositeWith(READY, 'Deployment'), [current]));
+
+      expect(childOf(root, 'Deployment').stale).toBe(false);
+      expect(root.stale).toBe(false);
+    });
+
+    describe('root cause', () => {
+      const NETWORK_ID = nodeId('platform.example.io/v1alpha1', 'Network', 'demo', 'demo-app');
+      const BUCKET_ID = nodeId('example.io/v1beta1', 'Bucket', 'demo', 'demo-app');
+      const CONFIGMAP_ID = nodeId('v1', 'ConfigMap', 'demo', 'demo-app');
+      const SECRET_ID = nodeId('v1', 'Secret', 'demo', 'demo-app');
+
+      /** A composite with a failing `Network` above a missing `Bucket`, next to a missing `ConfigMap`. */
+      function nested(): TraceNode {
+        const app = compositeWith(READY, 'Network', 'ConfigMap');
+        const network = object(API_VERSIONS.Network, 'Network', [condition('Ready', 'False', 'UnreadyResources', 'unready')], {
+          spec: refsTo('Bucket'),
+        });
+        return buildTrace(app, [network]);
+      }
+
+      it('is the deepest node in the worst state, not the first unhealthy one', () => {
+        const { root } = rollup(nested());
+        const network = childOf(root, 'Network');
+        const configMap = childOf(root, 'ConfigMap');
+
+        // Missing is worse than Failing, so the deepest Missing node is the cause.
+        expect(network.ownNodeStatus).toBe('Failing');
+        expect(network.nodeStatus).toBe('Missing');
+        expect(network.rootCause).toMatchObject({ nodeId: BUCKET_ID, nodeStatus: 'Missing', path: [ROOT_ID, NETWORK_ID, BUCKET_ID] });
+        expect(configMap.rootCause).toMatchObject({ nodeId: CONFIGMAP_ID, path: [ROOT_ID, CONFIGMAP_ID] });
+        expect(root.rootCause).toMatchObject({ nodeId: BUCKET_ID, kind: 'Bucket', nodeStatus: 'Missing', status: 'missing', reason: 'NotFound', path: [ROOT_ID, NETWORK_ID, BUCKET_ID] });
+      });
+
+      it('is the first in child order when two nodes are in the worst state at the same depth', () => {
+        const { root } = rollup(buildTrace(compositeWith(READY, 'ConfigMap', 'Secret'), []));
+
+        expect(root.rootCause).toMatchObject({ nodeId: CONFIGMAP_ID, path: [ROOT_ID, CONFIGMAP_ID] });
+        expect(root.rootCause?.path).not.toContain(SECRET_ID);
+      });
+
+      it('is the node itself when it is in the worst state and nothing below it is', () => {
+        const failing = [condition('Ready', 'False', 'UnreadyResources', 'unready'), condition('Synced', 'True')];
+        const deployment = object(API_VERSIONS.Deployment, 'Deployment', [condition('Available', 'True')]);
+        const { root } = rollup(buildTrace(compositeWith(failing, 'Deployment'), [deployment]));
+
+        expect(childOf(root, 'Deployment').nodeStatus).toBe('Ready');
+        expect(root.nodeStatus).toBe('Failing');
+        expect(root.rootCause).toMatchObject({ nodeId: ROOT_ID, nodeStatus: 'Failing', reason: 'UnreadyResources', path: [ROOT_ID] });
+      });
+    });
+  });
+
   describe('purity', () => {
     it('does not mutate its argument', () => {
       const fixture = loadFixture('failing-managed.json');

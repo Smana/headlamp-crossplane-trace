@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMapGraph } from '../map/source';
 import { buildTrace } from '../trace/build';
 import { rollup, type TraceRollup } from '../trace/rollup';
-import type { K8sEvent, K8sObject } from '../trace/types';
+import type { K8sEvent, K8sObject, ResourceRef } from '../trace/types';
 import type { HeadlampPluginLib } from './headlamp';
 import { TracePage, TraceResult, TraceView } from './trace';
 
@@ -21,14 +21,51 @@ function loadFixture(file: string): Fixture {
   return JSON.parse(readFileSync(join(FIXTURES_DIR, file), 'utf8')) as Fixture;
 }
 
-/** The rolled-up trace of the composite of one fixture, with every object readable. */
-export function fixtureTrace(file: string, unreadableIds: ReadonlySet<string> = new Set()): TraceRollup {
+/**
+ * The rolled-up trace of the composite of one fixture, with every object readable.
+ *
+ * `changes` rewrites the composite: without its conditions, paused through the
+ * annotation Crossplane reads, or referencing only some kinds. `withObjectsOf`
+ * composes it with the objects of another fixture instead of its own, and
+ * `withoutKinds` leaves the objects of those kinds out of the cluster.
+ */
+export function fixtureTrace(
+  file: string,
+  changes: {
+    unreadableIds?: ReadonlySet<string>;
+    withoutConditions?: boolean;
+    paused?: boolean;
+    referencing?: string[];
+    withObjectsOf?: string;
+    withoutKinds?: string[];
+  } = {}
+): TraceRollup {
   const fixture = loadFixture(file);
-  const root = fixture.objects.find((object) => object.kind === 'App');
-  if (!root) {
+  const composite = fixture.objects.find((object) => object.kind === 'App');
+  if (!composite) {
     throw new Error(`${file} has no composite resource`);
   }
-  return rollup(buildTrace(root, fixture.objects, fixture.events, unreadableIds));
+  const refs = composite.spec?.crossplane?.resourceRefs ?? [];
+  const root: K8sObject = {
+    ...composite,
+    ...(changes.withoutConditions ? { status: undefined } : {}),
+    ...(changes.paused ? { metadata: { ...composite.metadata, annotations: { 'crossplane.io/paused': 'true' } } } : {}),
+    ...(changes.referencing
+      ? { spec: { ...composite.spec, crossplane: { ...composite.spec?.crossplane, resourceRefs: refs.filter((ref: ResourceRef) => changes.referencing?.includes(ref.kind)) } } }
+      : {}),
+  };
+  const objects = changes.withObjectsOf ? loadFixture(changes.withObjectsOf).objects : fixture.objects;
+  const composed = objects.filter((object) => object.kind !== 'App' && !changes.withoutKinds?.includes(object.kind));
+  return rollup(buildTrace(root, [root, ...composed], fixture.events, changes.unreadableIds ?? new Set()));
+}
+
+/** The callout at the top of a `TraceView`: the section that is an alert or names the composite resource's status. */
+function calloutOf(markup: string): string {
+  const start = markup.search(/<section role="(alert|status)" aria-label="(Root cause|Composite resource status)"/);
+  expect(start).toBeGreaterThan(-1);
+  const end = markup.indexOf('</section>', start);
+  expect(end).toBeGreaterThan(start);
+  return markup.slice(start, end);
 }
 
 function textOf(markup: string): string {
@@ -62,13 +99,14 @@ function edgePaths(diagram: string): string[] {
 }
 
 describe('TraceView', () => {
-  it('shows the healthy composite as Ready, without a failing leaf', () => {
-    const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('healthy.json')} />);
+  it('shows the healthy composite as Ready, without a root cause', () => {
+    const trace = fixtureTrace('healthy.json');
+    const markup = renderToStaticMarkup(<TraceView trace={trace} />);
     const text = textOf(markup);
 
-    expect(markup).toContain('role="status" aria-label="Composite resource status"');
-    expect(text).toContain('Ready.');
-    expect(text).not.toContain('Not Ready.');
+    expect(trace.root.nodeStatus).toBe('Ready');
+    expect(markup).not.toContain('role="alert"');
+    expect(textOf(calloutOf(markup))).toContain('Ready.');
     expect(text).not.toContain('Not Ready');
     expect(text).not.toContain('Root cause');
     expect(text).toContain('App/demo-app');
@@ -78,11 +116,77 @@ describe('TraceView', () => {
     }
   });
 
+  it('does not show a Ready callout for a composite whose status is Unknown', () => {
+    // A composite without conditions, above children that have none either: nothing in the trace is known.
+    // The Deployment is left out of the cluster because the composite still owns it.
+    const trace = fixtureTrace('healthy.json', { withoutConditions: true, referencing: ['HTTPRoute', 'ServiceAccount', 'Service'], withoutKinds: ['Deployment'] });
+    expect(trace.root.nodeStatus).toBe('Unknown');
+
+    const markup = renderToStaticMarkup(<TraceView trace={trace} />);
+    const callout = textOf(calloutOf(markup));
+
+    expect(markup).not.toContain('role="alert"');
+    expect(callout).not.toContain('Ready.');
+    expect(callout).toContain('Status unknown.');
+    expect(callout).toContain('App/demo-app');
+    expect(callout).toContain('unknown');
+    expect(textOf(markup)).not.toContain('Root cause');
+  });
+
+  it('says a composite is still being reconciled while it is Progressing, without naming a root cause', () => {
+    // The composite of failing-managed.json above the healthy Deployment: it is creating resources that are all Ready.
+    const trace = fixtureTrace('failing-managed.json', { withObjectsOf: 'healthy.json' });
+    expect(trace.root.nodeStatus).toBe('Progressing');
+
+    const markup = renderToStaticMarkup(<TraceView trace={trace} />);
+    const callout = textOf(calloutOf(markup));
+
+    expect(markup).not.toContain('role="alert"');
+    expect(callout).not.toContain('Ready.');
+    expect(callout).toContain('Not Ready yet.');
+    expect(callout).toContain('still being reconciled');
+    expect(callout).toContain('progressing');
+    expect(textOf(markup)).not.toContain('Root cause');
+  });
+
+  it('names a composite that has been Progressing for too long as the root cause', () => {
+    const fixture = loadFixture('failing-managed.json');
+    const app = fixture.objects[0];
+    const healthy = loadFixture('healthy.json').objects;
+    const objects = [app, ...healthy.filter((object) => object.kind !== 'App')];
+    const trace = rollup(buildTrace(app, objects, fixture.events), { now: Date.parse('2026-12-10T13:27:00Z') });
+    expect(trace.root.nodeStatus).toBe('Stuck');
+
+    const markup = renderToStaticMarkup(<TraceView trace={trace} />);
+    const callout = textOf(calloutOf(markup));
+
+    expect(callout).toContain('Root cause');
+    expect(callout).toContain('Not Ready.');
+    expect(callout).toContain('App/demo-app');
+    expect(callout).toContain('Creating: Unready resources: deployment');
+    // The tree marks the composite itself, and no node below it.
+    const tree = markup.slice(markup.indexOf('aria-label="Trace of App demo-app"'));
+    expect(tree.split('<li ').filter((part) => part.includes('>Root cause<'))).toHaveLength(1);
+  });
+
+  it('says a paused composite is paused, without naming a root cause', () => {
+    const trace = fixtureTrace('healthy.json', { paused: true });
+    expect(trace.root.nodeStatus).toBe('Paused');
+
+    const markup = renderToStaticMarkup(<TraceView trace={trace} />);
+    const callout = textOf(calloutOf(markup));
+
+    expect(markup).not.toContain('role="alert"');
+    expect(callout).not.toContain('Ready.');
+    expect(callout).toContain('Reconciliation of');
+    expect(callout).toContain('is paused');
+  });
+
   it('highlights the deepest failing leaf in the banner and shows its Warning event', () => {
     const markup = renderToStaticMarkup(<TraceView trace={fixtureTrace('failing-managed.json')} />);
     const text = textOf(markup);
 
-    expect(markup).toContain('role="alert" aria-label="Failing leaf"');
+    expect(markup).toContain('role="alert" aria-label="Root cause"');
     expect(text).toContain('Not Ready.');
     expect(text).toContain('Deployment/demo-app');
     expect(text).toContain('namespace demo');
@@ -198,7 +302,7 @@ describe('TraceView', () => {
     const markup = renderToStaticMarkup(
       <TraceView trace={fixtureTrace('failing-managed.json')} notices={['Could not list events: forbidden']} />
     );
-    const callout = markup.indexOf('role="alert" aria-label="Failing leaf"');
+    const callout = markup.indexOf('role="alert" aria-label="Root cause"');
     const notices = markup.indexOf('Could not list events: forbidden');
     const diagram = markup.indexOf('Crossplane resource topology: 5 nodes, 4 edges');
     const tree = markup.indexOf('aria-label="Trace of App demo-app"');
