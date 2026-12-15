@@ -1,0 +1,22 @@
+# The composition functions the e2e compositions call.
+#
+# Both are the upstream functions from the Crossplane community registry.
+# `Function` is namespaced in Crossplane v2; setup.sh applies this file into
+# the namespace Crossplane itself runs in, which is where compositions look
+# their functions up.
+#
+# The image tags are the only versions in e2e/ that are not a Crossplane or a
+# Headlamp release. Bump them here when a newer function is wanted.
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.upbound.io/upbound/function-patch-and-transform:v0.9.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-auto-ready
+spec:
+  package: xpkg.upbound.io/upbound/function-auto-ready:v0.5.0

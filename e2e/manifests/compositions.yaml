@@ -1,0 +1,223 @@
+# The compositions of the e2e environment, in the v2 API (`apiextensions.crossplane.io/v2`).
+#
+# Every composite names its composition with `spec.crossplane.compositionRef`
+# (see composites.yaml), so each scenario gets the composed resources it needs
+# from the two functions in functions.yaml.
+#
+# Crossplane names the composed resources itself (`<composite>-<hash>`), sets
+# their namespace and adds the `crossplane.io/composite` label and the owner
+# reference the plugin follows, so the bases below set no name or namespace.
+apiVersion: apiextensions.crossplane.io/v2
+kind: Composition
+metadata:
+  name: app-ready.trace.example.io
+  labels:
+    trace.example.io/scenario: healthy
+spec:
+  compositeTypeRef:
+    apiVersion: trace.example.io/v1alpha1
+    kind: App
+  mode: Pipeline
+  pipeline:
+    # A Deployment, a Service in front of it and a ConfigMap, all patched from
+    # the composite's spec.
+    - step: create-workload
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: deployment
+            base:
+              apiVersion: apps/v1
+              kind: Deployment
+              spec:
+                replicas: 1
+                selector:
+                  matchLabels:
+                    app: placeholder
+                template:
+                  metadata:
+                    labels:
+                      app: placeholder
+                  spec:
+                    containers:
+                      - name: app
+                        image: placeholder
+                        ports:
+                          - containerPort: 8080
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.labels[app]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.selector.matchLabels[app]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.template.metadata.labels[app]
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.image
+                toFieldPath: spec.template.spec.containers[0].image
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.replicas
+                toFieldPath: spec.replicas
+          - name: service
+            base:
+              apiVersion: v1
+              kind: Service
+              spec:
+                selector:
+                  app: placeholder
+                ports:
+                  - port: 80
+                    targetPort: 8080
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.selector[app]
+          - name: configmap
+            base:
+              apiVersion: v1
+              kind: ConfigMap
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.config
+                toFieldPath: data
+    # Core resources carry no `Ready` condition, so without this step the
+    # composite would never become Ready. function-auto-ready sets `Ready` on
+    # every composed resource that has none, then on the composite once all
+    # of its composed resources are Ready.
+    - step: set-ready
+      functionRef:
+        name: function-auto-ready
+---
+apiVersion: apiextensions.crossplane.io/v2
+kind: Composition
+metadata:
+  name: app-unready.trace.example.io
+  labels:
+    trace.example.io/scenario: failing
+spec:
+  compositeTypeRef:
+    apiVersion: trace.example.io/v1alpha1
+    kind: App
+  mode: Pipeline
+  pipeline:
+    # The same Deployment, Service and ConfigMap as above, but without the
+    # auto-ready step: a Deployment whose image cannot be pulled reports
+    # `Available=False`, never gets a `Ready` condition, and keeps the
+    # composite at `Ready=False` with reason `Unready resources`.
+    - step: create-workload
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: deployment
+            base:
+              apiVersion: apps/v1
+              kind: Deployment
+              spec:
+                replicas: 1
+                selector:
+                  matchLabels:
+                    app: placeholder
+                template:
+                  metadata:
+                    labels:
+                      app: placeholder
+                  spec:
+                    containers:
+                      - name: app
+                        image: placeholder
+                        ports:
+                          - containerPort: 8080
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.labels[app]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.selector.matchLabels[app]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.template.metadata.labels[app]
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.image
+                toFieldPath: spec.template.spec.containers[0].image
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.replicas
+                toFieldPath: spec.replicas
+          - name: service
+            base:
+              apiVersion: v1
+              kind: Service
+              spec:
+                selector:
+                  app: placeholder
+                ports:
+                  - port: 80
+                    targetPort: 8080
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.selector[app]
+          - name: configmap
+            base:
+              apiVersion: v1
+              kind: ConfigMap
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.config
+                toFieldPath: data
+---
+apiVersion: apiextensions.crossplane.io/v2
+kind: Composition
+metadata:
+  name: clusterapp.trace.example.io
+  labels:
+    trace.example.io/scenario: missing-ref
+spec:
+  compositeTypeRef:
+    apiVersion: trace.example.io/v1alpha1
+    kind: ClusterApp
+  mode: Pipeline
+  pipeline:
+    # A cluster-scoped composite composes a Namespace and a ConfigMap inside
+    # it. Both are named from the composite's spec, so setup.sh can find the
+    # ConfigMap by name and delete it once it exists.
+    - step: create-namespace-and-configmap
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: namespace
+            base:
+              apiVersion: v1
+              kind: Namespace
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.namespace
+                toFieldPath: metadata.name
+          - name: configmap
+            base:
+              apiVersion: v1
+              kind: ConfigMap
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.namespace
+                toFieldPath: metadata.namespace
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.config
+                toFieldPath: data
+    - step: set-ready
+      functionRef:
+        name: function-auto-ready

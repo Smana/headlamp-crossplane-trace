@@ -1,0 +1,64 @@
+# The three composite resources of the e2e environment. setup.sh waits until
+# each one is in the state its scenario needs.
+#
+# Each composite names its composition with `spec.crossplane.compositionRef`.
+# Crossplane fills `spec.crossplane.resourceRefs` and the composed resources'
+# `metadata.ownerReferences` as it composes; the plugin reads both.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: crossplane-e2e
+  labels:
+    trace.example.io/e2e: "true"
+---
+# 1. Healthy: every composed resource is Ready, so the composite is Ready.
+apiVersion: trace.example.io/v1alpha1
+kind: App
+metadata:
+  name: app-healthy
+  namespace: crossplane-e2e
+  labels:
+    trace.example.io/scenario: healthy
+spec:
+  crossplane:
+    compositionRef:
+      name: app-ready.trace.example.io
+  image: registry.k8s.io/pause:3.10
+  replicas: 2
+  config:
+    scenario: healthy
+---
+# 2. Failing: the composed Deployment cannot pull its image, so it reports
+#    `Available=False` and keeps the composite at `Ready=False`.
+apiVersion: trace.example.io/v1alpha1
+kind: App
+metadata:
+  name: app-failing
+  namespace: crossplane-e2e
+  labels:
+    trace.example.io/scenario: failing
+spec:
+  crossplane:
+    compositionRef:
+      name: app-unready.trace.example.io
+  image: does-not-exist.invalid/bad:v0
+  replicas: 1
+  config:
+    scenario: failing
+---
+# 3. Missing ref: a cluster-scoped composite whose composed ConfigMap
+#    setup.sh deletes once it exists, so `spec.crossplane.resourceRefs` keeps
+#    a reference to an object the API server answers 404 for.
+apiVersion: trace.example.io/v1alpha1
+kind: ClusterApp
+metadata:
+  name: clusterapp-missing-ref
+  labels:
+    trace.example.io/scenario: missing-ref
+spec:
+  crossplane:
+    compositionRef:
+      name: clusterapp.trace.example.io
+  namespace: crossplane-e2e-missing
+  config:
+    scenario: missing-ref
