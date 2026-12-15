@@ -73,7 +73,11 @@ export async function loadSnapshot(reader: ClusterReader): Promise<ClusterSnapsh
 
   const snapshot: ClusterSnapshot = { composites: [], objects: [], events: [], unreadableIds: new Set(), notices: [] };
   const composites: K8sObject[] = [];
-  for (const kind of discoverCompositeKinds(xrds)) {
+  const { kinds: compositeKinds, skippedLegacyCluster } = discoverCompositeKinds(xrds);
+  for (const definition of skippedLegacyCluster) {
+    snapshot.notices.push(`Skipped ${XRD_KIND} ${definition.name} (scope LegacyCluster${definition.kind ? `, kind ${definition.kind}` : ''}): its composites use the classic claim flow, which is not traced.`);
+  }
+  for (const kind of compositeKinds) {
     const { group, version } = splitApiVersion(kind.apiVersion);
     try {
       composites.push(...(await reader.list(group, version, kind.kind)));
@@ -85,7 +89,8 @@ export async function loadSnapshot(reader: ClusterReader): Promise<ClusterSnapsh
   snapshot.objects = [...composites];
 
   // One request per referenced kind, cluster-wide: the kind is shared by all
-  // composites, and a composed resource is looked up in its composite's namespace.
+  // composites, and a composed resource is looked up in the namespace of its
+  // reference, or in its composite's namespace when the reference names none.
   const kinds = new Set<string>();
   for (const composite of composites) {
     for (const ref of composite.spec?.crossplane?.resourceRefs ?? []) {
