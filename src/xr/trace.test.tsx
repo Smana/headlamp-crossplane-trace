@@ -1,12 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { ThemeProvider } from '@mui/material/styles';
+import { darkTheme, lightTheme } from '@kinvolk/headlamp-plugin/lib/components/App/defaultAppThemes';
+import { createMuiTheme } from '@kinvolk/headlamp-plugin/lib/lib/themes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMapGraph } from '../map/source';
 import { buildTrace } from '../trace/build';
 import { rollup, type TraceRollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject, ResourceRef } from '../trace/types';
+import { renderWithTheme, type ColorScheme } from '../testing/headlamp-fakes';
 import type { HeadlampPluginLib } from './headlamp';
+import { formatTraceCommand } from './trace-helpers';
 import { TracePage, TraceResult, TraceView } from './trace';
 
 interface Fixture {
@@ -61,7 +68,7 @@ export function fixtureTrace(
 
 /** The callout at the top of a `TraceView`: the section that is an alert or names the composite resource's status. */
 function calloutOf(markup: string): string {
-  const start = markup.search(/<section role="(alert|status)" aria-label="(Root cause|Composite resource status)"/);
+  const start = markup.search(/<section(?=[^>]*role="(?:alert|status)")(?=[^>]*aria-label="(?:Root cause|Composite resource status)")[^>]*>/);
   expect(start).toBeGreaterThan(-1);
   const end = markup.indexOf('</section>', start);
   expect(end).toBeGreaterThan(start);
@@ -191,7 +198,7 @@ describe('TraceView', () => {
     expect(text).toContain('Deployment/demo-app');
     expect(text).toContain('namespace demo');
     expect(text).toContain('Failed to pull image "ghcr.io/example/demo-app:v9.9.9": not found');
-    expect(markup).toContain('aria-label="Warning events of Deployment demo-app"');
+    expect(markup).toContain('aria-label="Events of Deployment demo-app"');
     expect(markup).toContain('Root cause');
     // The root is open, so its children are in the tree.
     expect(text).toContain('HTTPRoute/demo-app');
@@ -206,7 +213,7 @@ describe('TraceView', () => {
     expect(text).toContain('HTTPRoute/demo-app');
     expect(text).toContain('NotFound');
     expect(text).toContain('gateway.networking.k8s.io/v1 HTTPRoute "demo-app" in namespace "demo" was not found in the cluster.');
-    expect(markup).toContain('data-status="missing"');
+    expect(markup).toContain('data-status="Missing"');
   });
 
   it('renders a composed resource the user may not read as not-readable', () => {
@@ -218,7 +225,7 @@ describe('TraceView', () => {
     const text = textOf(markup);
 
     expect(text).toContain('Service/demo-app');
-    expect(markup).toContain('data-status="not-readable"');
+    expect(markup).toContain('data-status="Forbidden"');
     expect(text).toContain('NotReadable');
     expect(text).toContain('RBAC');
   });
@@ -238,7 +245,7 @@ describe('TraceView', () => {
     expect(markup).toContain('aria-label="Back to composite resources"');
     expect(textOf(markup)).toContain('Composite Resources');
     expect(markup).toContain('platform.example.io/v1alpha1 · namespace demo');
-    expect(markup).toContain('data-status="ready"');
+    expect(markup).toContain('data-status="Ready"');
   });
 
   it('marks the deepest failing leaf as the root cause, and no other node', () => {
@@ -250,7 +257,7 @@ describe('TraceView', () => {
     const marked = items.filter((part) => part.includes('>Root cause<'));
     expect(marked).toHaveLength(1);
     expect(marked[0]).toContain('data-node-id="apps/v1/Deployment/demo/demo-app"');
-    expect(marked[0]).toContain('data-status="failing"');
+    expect(marked[0]).toContain('data-status="Failing"');
   });
 
   it('shows the notices and a back button when asked to', () => {
@@ -324,6 +331,178 @@ function nameOf(graph: ReturnType<typeof buildMapGraph>, id: string): string {
   }
   return `${node.kind}/${node.name}`;
 }
+
+/** Headlamp's own MUI theme for `scheme`, as its page applies it. */
+function headlampTheme(scheme: ColorScheme) {
+  return createMuiTheme(scheme === 'dark' ? darkTheme : lightTheme);
+}
+
+/** Renders `ui` under Headlamp's `scheme` theme, for a test to read with Testing Library's queries. */
+function renderThemed(ui: ReactElement, scheme: ColorScheme) {
+  return renderWithTheme(<ThemeProvider theme={headlampTheme(scheme)}>{ui}</ThemeProvider>, scheme);
+}
+
+/**
+ * The trace of a `Cluster` composite: the composite of the fixture without a
+ * namespace, whose references therefore carry the namespace of each composed
+ * resource, as a `Cluster` composite's do.
+ */
+function clusterTrace(file: string): TraceRollup {
+  const fixture = loadFixture(file);
+  const composite = fixture.objects.find((object) => object.kind === 'App');
+  if (!composite) {
+    throw new Error(`${file} has no composite resource`);
+  }
+  const { namespace: omitted, ...metadata } = composite.metadata;
+  const refs = (composite.spec?.crossplane?.resourceRefs ?? []).map((ref: ResourceRef) => ({ ...ref, namespace: omitted }));
+  const root: K8sObject = { ...composite, metadata, spec: { ...composite.spec, crossplane: { ...composite.spec?.crossplane, resourceRefs: refs } } };
+  return rollup(buildTrace(root, [root, ...fixture.objects.filter((object) => object.kind !== 'App')], fixture.events));
+}
+
+/** An event about the Deployment of the fixtures, last seen at `lastTimestamp`. */
+function deploymentEvent(type: 'Normal' | 'Warning', reason: string, message: string, lastTimestamp: string): K8sEvent {
+  return {
+    apiVersion: 'v1',
+    kind: 'Event',
+    metadata: { name: `demo-app-${reason.toLowerCase()}-${lastTimestamp}`, namespace: 'demo' },
+    involvedObject: { apiVersion: 'apps/v1', kind: 'Deployment', name: 'demo-app', namespace: 'demo' },
+    type,
+    reason,
+    message,
+    lastTimestamp,
+  };
+}
+
+const SCHEMES: ColorScheme[] = ['light', 'dark'];
+
+describe('TraceView on Headlamp\'s MUI theme', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(SCHEMES)('copies the exact crossplane resource trace command of a Namespaced composite in %s mode', async (scheme) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const trace = fixtureTrace('healthy.json');
+    renderThemed(<TraceView trace={trace} />, scheme);
+
+    fireEvent.click(screen.getByRole('button', { name: `Copy the command: ${formatTraceCommand({ kind: 'App', name: 'demo-app', namespace: 'demo' })}` }));
+    await waitFor(() => expect(writeText.mock.calls).toEqual([['crossplane resource trace App/demo-app -n demo']]));
+    // The command stays on the page, selected for a manual copy, and the button says it copied.
+    expect(screen.getByText('crossplane resource trace App/demo-app -n demo')).not.toBeNull();
+    expect(screen.getByRole('status', { name: 'Copy status' }).textContent).toBe('Copied to the clipboard.');
+    await waitFor(() => expect(screen.getByRole('button', { name: /Copy the command: crossplane resource trace App\/demo-app -n demo$/ }).textContent).toBe('Copied'));
+  });
+
+  it.each(SCHEMES)('copies the command of a Cluster composite without a namespace in %s mode, and marks the composite as Cluster', (scheme) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const trace = clusterTrace('healthy.json');
+    expect(trace.root.namespace).toBe('');
+    renderThemed(<TraceView trace={trace} />, scheme);
+
+    fireEvent.click(screen.getByRole('button', { name: /Copy the command/ }));
+    expect(writeText.mock.calls).toEqual([['crossplane resource trace App/demo-app']]);
+    expect(screen.getByTitle('A cluster-scoped composite resource').textContent).toBe('Cluster');
+  });
+
+  it.each(SCHEMES)('says when the clipboard refuses, instead of pretending to have copied in %s mode', async (scheme) => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } });
+    renderThemed(<TraceView trace={fixtureTrace('healthy.json')} />, scheme);
+
+    fireEvent.click(screen.getByRole('button', { name: /Copy the command/ }));
+    expect((await screen.findByRole('status', { name: 'Copy status' })).textContent).toBe('The clipboard is not available: select the command and copy it.');
+    expect(screen.getByRole('button', { name: /Copy the command/ }).textContent).toBe('Copy CLI');
+  });
+
+  it.each(SCHEMES)('links every present node to Headlamp\'s resource detail route in %s mode', (scheme) => {
+    renderThemed(<TraceView trace={fixtureTrace('healthy.json')} />, scheme);
+
+    expect(screen.getByRole('link', { name: 'Open App demo-app in Headlamp' }).getAttribute('href')).toBe('/demo/apps.platform.example.io/demo-app');
+    expect(screen.getByRole('link', { name: 'Open Deployment demo-app in Headlamp' }).getAttribute('href')).toBe('/demo/deployments/demo-app');
+    expect(screen.getByRole('link', { name: 'Open HTTPRoute demo-app in Headlamp' }).getAttribute('href')).toBe('/demo/httproutes.gateway.networking.k8s.io/demo-app');
+    expect(screen.getByRole('link', { name: 'Open Service demo-app in Headlamp' }).getAttribute('href')).toBe('/demo/services/demo-app');
+  });
+
+  it.each(SCHEMES)('leads the node links where the page says, which inside Headlamp is the cluster the page is open on in %s mode', (scheme) => {
+    renderThemed(<TraceView trace={fixtureTrace('healthy.json')} nodeHref={(node) => `/c/prod/${node.kind}/${node.name}`} />, scheme);
+    expect(screen.getByRole('link', { name: 'Open Deployment demo-app in Headlamp' }).getAttribute('href')).toBe('/c/prod/Deployment/demo-app');
+  });
+
+  it('does not link a composed resource that is not in the cluster', () => {
+    renderThemed(<TraceView trace={fixtureTrace('missing-ref.json')} />, 'light');
+    const item = screen.getByRole('list', { name: 'Trace of App demo-app' }).querySelector('[data-node-id="gateway.networking.k8s.io/v1/HTTPRoute/demo/demo-app"]');
+    expect(item?.querySelector('a')).toBeNull();
+    expect(item?.textContent).toContain('HTTPRoute/demo-app');
+  });
+
+  it.each(SCHEMES)('shows the Normal and the Warning events of a node, the most recent first, in %s mode', (scheme) => {
+    const fixture = loadFixture('failing-managed.json');
+    const events = [
+      deploymentEvent('Warning', 'Failed', 'Failed to pull image "ghcr.io/example/demo-app:v9.9.9": not found', '2026-12-15T10:00:00Z'),
+      deploymentEvent('Normal', 'Pulled', 'Successfully pulled image "ghcr.io/example/demo-app:v1.0.0"', '2026-12-15T10:05:00Z'),
+      deploymentEvent('Normal', 'ScalingReplicaSet', 'Scaled up replica set demo-app-6d9f to 2', '2026-12-15T10:10:00Z'),
+    ];
+    const trace = rollup(buildTrace(fixture.objects[0], fixture.objects, events));
+    renderThemed(<TraceView trace={trace} />, scheme);
+
+    const items = within(screen.getByRole('list', { name: 'Events of Deployment demo-app' })).getAllByRole('listitem');
+    expect(items.map((item) => item.textContent)).toEqual([
+      'NormalScalingReplicaSet: Scaled up replica set demo-app-6d9f to 2',
+      'NormalPulled: Successfully pulled image "ghcr.io/example/demo-app:v1.0.0"',
+      'WarningFailed: Failed to pull image "ghcr.io/example/demo-app:v9.9.9": not found',
+    ]);
+  });
+
+  it.each(SCHEMES)('shows the root-cause callout for a failing composite and for a missing composed resource in %s mode', (scheme) => {
+    renderThemed(<TraceView trace={fixtureTrace('failing-managed.json')} />, scheme);
+    expect(screen.getByRole('alert', { name: 'Root cause' }).textContent).toContain('The deepest resource that is not ready is Deployment/demo-app');
+    cleanup();
+    renderThemed(<TraceView trace={fixtureTrace('missing-ref.json')} />, scheme);
+    expect(screen.getByRole('alert', { name: 'Root cause' }).textContent).toContain('HTTPRoute/demo-app');
+  });
+
+  it.each(SCHEMES)('does not show a Ready callout for a composite whose status is Unknown in %s mode', (scheme) => {
+    const trace = fixtureTrace('healthy.json', { withoutConditions: true, referencing: ['HTTPRoute', 'ServiceAccount', 'Service'], withoutKinds: ['Deployment'] });
+    expect(trace.root.nodeStatus).toBe('Unknown');
+    renderThemed(<TraceView trace={trace} />, scheme);
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    const callout = screen.getByRole('status', { name: 'Composite resource status' });
+    expect(callout.textContent ?? '').not.toMatch(/Ready\./);
+    expect(callout.textContent).toContain('Status unknown.');
+  });
+
+  it('shows a Ready callout only while the composite itself is Ready', () => {
+    renderThemed(<TraceView trace={fixtureTrace('healthy.json')} />, 'light');
+    expect(screen.getByRole('status', { name: 'Composite resource status' }).textContent).toContain('Ready.');
+  });
+
+  it.each(SCHEMES)('marks a stale composite in the header, next to its status, in %s mode', (scheme) => {
+    const trace = fixtureTrace('healthy.json');
+    renderThemed(<TraceView trace={{ ...trace, root: { ...trace.root, stale: true } }} />, scheme);
+
+    const heading = screen.getByRole('heading', { level: 2, name: 'App/demo-app' }).closest('header');
+    expect(heading?.querySelector('[data-status="Ready"][data-stale="true"]')).not.toBeNull();
+    // The stale marker explains itself on hover.
+    expect(heading?.querySelector('[data-stale="true"] [title]')?.getAttribute('title')).toContain('Stale');
+  });
+
+  it('offers Refresh only when the page can ask for the trace again', () => {
+    renderThemed(<TraceView trace={fixtureTrace('healthy.json')} onRefresh={() => {}} />, 'light');
+    expect(screen.getByRole('button', { name: 'Refresh' })).not.toBeNull();
+    cleanup();
+    renderThemed(<TraceView trace={fixtureTrace('healthy.json')} />, 'light');
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+  });
+
+  it('spells no colour of its own: every colour comes from the theme', () => {
+    const source = readFileSync(join(import.meta.dirname, 'trace.tsx'), 'utf8');
+    expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(source).not.toMatch(/rgba?\(/);
+  });
+});
 
 describe('TracePage', () => {
   const params = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
