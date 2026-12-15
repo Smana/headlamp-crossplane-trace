@@ -1,5 +1,7 @@
 import type { ComponentType } from 'react';
 import { useParams } from 'react-router-dom';
+import type { CRClassArgs } from '@kinvolk/headlamp-plugin/lib/lib/k8s/crd';
+import type { KubeObject, KubeObjectClass } from '@kinvolk/headlamp-plugin/lib/lib/k8s/KubeObject';
 import type { TraceTarget } from '../data/useTrace';
 import type { K8sObject } from '../trace/types';
 import { TRACE_ROUTE, traceRoute } from './rows';
@@ -93,6 +95,29 @@ export interface HeadlampIconify {
   addIcon?(name: string, data: HeadlampIconifyIconData): boolean | void;
 }
 
+/**
+ * A Headlamp `KubeObject` class as the map source instantiates one: `new Class(json, cluster)`
+ * gives the instance Headlamp's map reads in `GraphNode.kubeObject`. Headlamp's map calls
+ * `_class()` on it (`KubeObject.isClassOf`), so the instance has to be a real one, not the
+ * API's JSON. Every class of `K8s.ResourceClasses`, and every class `K8s.crd.makeCustomResourceClass`
+ * returns, is one. The constructor takes what the SDK's own `KubeObjectClass` takes: the
+ * cluster object as the API returned it, and the cluster it is on.
+ */
+export type HeadlampKubeObjectClass = new (...args: ConstructorParameters<KubeObjectClass>) => KubeObject;
+
+/**
+ * Headlamp's `K8s` module, as far as the plugin uses it: the classes of the
+ * kinds Headlamp knows and the function that builds the class of a custom
+ * resource. Both are checked before use: a Headlamp that offers neither
+ * leaves the map nodes without a `kubeObject` (`src/integrations/map.ts`).
+ */
+export interface HeadlampK8s {
+  /** `K8s.ResourceClasses`: the class of each built-in kind, by kind (`Deployment`, `Service`, `ConfigMap`, `Pod`, `Secret`, ...). */
+  ResourceClasses: Readonly<Record<string, HeadlampKubeObjectClass | undefined>>;
+  /** `K8s.crd`: `makeCustomResourceClass` builds the class of a custom resource from its API group, version and kind. */
+  crd: { makeCustomResourceClass(args: CRClassArgs): HeadlampKubeObjectClass };
+}
+
 /** The members of Headlamp's `pluginLib` the plugin uses. */
 export interface HeadlampPluginLib {
   registerSidebarEntry(entry: HeadlampSidebarEntry): void;
@@ -102,7 +127,16 @@ export interface HeadlampPluginLib {
   Utils?: HeadlampUtils;
   /** Absent in a Headlamp that does not expose Iconify to plugins. */
   Iconify?: HeadlampIconify;
+  /** Headlamp's `K8s`: the map source wraps each node's object with one of its classes. Absent in a Headlamp that does not expose it to plugins. */
+  K8s?: HeadlampK8s;
 }
+
+/**
+ * Checked when `npm run tsc` runs: the SDK's own `K8s.ResourceClasses` and its
+ * `crd.makeCustomResourceClass` fit `HeadlampK8s`, so the narrow type above
+ * copies nothing from them. `src/integrations/map.test.tsx` asserts both are `true`.
+ */
+export type SdkK8sFits = typeof import('@kinvolk/headlamp-plugin/lib/lib/k8s') extends HeadlampK8s ? true : never;
 
 /** The sidebar entry the plugin registers. */
 export const SIDEBAR_NAME = 'crossplane';
