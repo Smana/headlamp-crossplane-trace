@@ -2,24 +2,107 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { GraphEdge, GraphNode, GraphNodeStatus } from '@kinvolk/headlamp-plugin/lib/components/resourceMap/graph/graphModel';
+import type { CRClassArgs } from '@kinvolk/headlamp-plugin/lib/lib/k8s/crd';
+import { KubeObject } from '@kinvolk/headlamp-plugin/lib/lib/k8s/KubeObject';
 import type { MapSource } from '../headlamp-ext.d';
 import { nodeId } from '../trace/build';
 import type { K8sEvent, K8sObject } from '../trace/types';
 import type { ClusterSnapshot } from '../xr/loader';
+import type { HeadlampK8s, HeadlampKubeObjectClass, SdkK8sFits } from '../xr/headlamp';
 import { mapEdgeId } from '../map/source';
 import { fakeApiProxy, fakePluginLibrary, withoutRegisterFunctions, type FakeApiResponse, type FakePluginLibrary } from '../testing/headlamp-fakes';
 import {
+  apiGroupVersion,
   createCrossplaneMapSource,
   crossplaneMapGraph,
   graphNodeStatus,
+  headlampKubeObjectWrapper,
   loadCrossplaneMapSnapshot,
   MAP_SOURCE_ID,
   MAP_SOURCE_LABEL,
   registerCrossplaneMapSource,
   type CrossplaneGraphNodeData,
+  type KubeObjectWrapper,
 } from './map';
+
+/**
+ * The SDK's `KubeObject` class, as the fake classes of the `K8s` below extend it.
+ *
+ * The SDK's module needs a browser (it reads the store and the router), so,
+ * as `src/index.test.tsx` does with the SDK's entry module, the test replaces
+ * it with the one thing the fakes need at run time: a class that keeps the
+ * JSON and the cluster it was built with, and answers `_class()`, which
+ * Headlamp's map calls on every node (`KubeObject.isClassOf`). The type is
+ * the SDK's own, so the fakes are checked against it.
+ */
+vi.mock('@kinvolk/headlamp-plugin/lib/lib/k8s/KubeObject', () => ({
+  KubeObject: class FakeKubeObject {
+    jsonData: unknown;
+    _clusterName: string;
+    constructor(json: unknown, cluster?: string) {
+      this.jsonData = json;
+      this._clusterName = cluster ?? '';
+    }
+    get cluster() {
+      return this._clusterName;
+    }
+    _class() {
+      return this.constructor;
+    }
+  },
+}));
+
+/** A fake class of a built-in kind, as Headlamp's `K8s.ResourceClasses` hold them: `static kind` and `apiName` beside the `KubeObject` it extends. */
+function resourceClass(kind: string, apiName: string): HeadlampKubeObjectClass {
+  return class FakeResource extends KubeObject {
+    static kind = kind;
+    static apiName = apiName;
+  };
+}
+
+/**
+ * A fake of Headlamp's `K8s`: the classes of the built-in kinds the fixtures
+ * use, as `K8s.ResourceClasses` hold them, and `crd.makeCustomResourceClass`,
+ * which records each call and answers a class of the kind it was asked for,
+ * as Headlamp's does. `builtIn` leaves kinds out, for a Headlamp that knows
+ * fewer of them; `custom` is what `makeCustomResourceClass` was asked for.
+ */
+function fakeK8s(
+  builtIn: Record<string, string> = { Deployment: 'deployments', Service: 'services', ServiceAccount: 'serviceaccounts', HTTPRoute: 'httproutes' }
+): { k8s: HeadlampK8s; custom: CRClassArgs[] } {
+  const custom: CRClassArgs[] = [];
+  const k8s = {
+    ResourceClasses: Object.fromEntries(Object.entries(builtIn).map(([kind, apiName]) => [kind, resourceClass(kind, apiName)])),
+    crd: {
+      makeCustomResourceClass(args: CRClassArgs): HeadlampKubeObjectClass {
+        custom.push(args);
+        return class FakeCustomResource extends KubeObject {
+          static kind = args.kind;
+          static apiName = args.pluralName;
+          static apiVersion = args.apiInfo.map(({ group, version }) => (group ? `${group}/${version}` : version));
+          static isNamespaced = args.isNamespaced;
+        };
+      },
+    },
+    // The SDK's own shapes, checked here: `satisfies` fails `npm run tsc` when a fake drifts from them.
+  } satisfies HeadlampK8s;
+  return { k8s, custom };
+}
+
+/** A Headlamp that knows every kind of the fixtures; its `custom` records what it was asked for. */
+const K8S = fakeK8s();
+
+/** The wrapper of a Headlamp on cluster `main`: the default one knows every kind of the fixtures. */
+function wrapperOf(k8s: Partial<HeadlampK8s> | undefined = K8S.k8s): KubeObjectWrapper {
+  return headlampKubeObjectWrapper(k8s, 'main');
+}
+
+/** Whether `object` is a real Headlamp `KubeObject`: one the map can call `_class()` on. */
+function isKubeObject(object: GraphNode['kubeObject'] | undefined): boolean {
+  return object !== undefined && typeof object._class === 'function';
+}
 
 interface Fixture {
   description: string;
@@ -84,8 +167,11 @@ function linked(edges: readonly GraphEdge[]): [string, string][] {
   return edges.map((edge) => [edge.source, edge.target]);
 }
 
+/** A map source library with the `register*` functions of the fake, and `K8s`, as a Headlamp that exposes it to plugins has it. */
+type FakePluginLibraryWithK8s = FakePluginLibrary & { K8s: HeadlampK8s };
+
 /** A map source that is registered, as `registerCrossplaneMapSource` returns one. */
-function registered(library: FakePluginLibrary): MapSource {
+function registered(library: FakePluginLibrary | FakePluginLibraryWithK8s): MapSource {
   const source = registerCrossplaneMapSource(library);
   if (!source) {
     throw new Error('The map source was not registered');
@@ -103,25 +189,39 @@ describe('graphNodeStatus', () => {
   });
 });
 
+describe('apiGroupVersion', () => {
+  it('splits an apiVersion into its group and version, with an empty group for the core group', () => {
+    expect(apiGroupVersion('apps/v1')).toEqual({ group: 'apps', version: 'v1' });
+    expect(apiGroupVersion('gateway.networking.k8s.io/v1')).toEqual({ group: 'gateway.networking.k8s.io', version: 'v1' });
+    expect(apiGroupVersion('v1')).toEqual({ group: '', version: 'v1' });
+  });
+});
+
+describe('the SDK types the map source is written against', () => {
+  it('are the SDK\'s own: its `K8s` fits `HeadlampK8s`, so the fake above is checked against nothing narrower than the SDK', () => {
+    expectTypeOf<SdkK8sFits>().toEqualTypeOf<true>();
+  });
+});
+
 describe('crossplaneMapGraph', () => {
   it('gives the healthy fixture five success nodes, each carrying its cluster object, linked from the composite', () => {
     const fixture = FIXTURES.healthy;
     const before = JSON.stringify(fixture.objects);
 
-    const graph = crossplaneMapGraph(snapshotOf(fixture));
+    const graph = crossplaneMapGraph(snapshotOf(fixture), wrapperOf(K8S.k8s));
 
     expect(JSON.stringify(fixture.objects)).toBe(before);
     expect(labelled(graph.nodes)).toEqual(['App/demo-app', 'Deployment/demo-app', 'HTTPRoute/demo-app', 'ServiceAccount/demo-app', 'Service/demo-app']);
     expect(graph.nodes.map((node) => node.status)).toEqual(['success', 'success', 'success', 'success', 'success']);
     // Each node opens its own object: the `kubeObject` is the object of the snapshot, as the API returned it.
-    expect(graph.nodes.map((node) => [node.id, node.kubeObject])).toEqual([
+    expect(graph.nodes.map((node) => [node.id, node.kubeObject?.jsonData])).toEqual([
       [APP, fixture.objects[0]],
       [CHILDREN[0], fixture.objects[1]],
       [CHILDREN[1], fixture.objects[2]],
       [CHILDREN[2], fixture.objects[3]],
       [CHILDREN[3], fixture.objects[4]],
     ]);
-    expect(nodeOf(graph.nodes, CHILDREN[1]).kubeObject).toMatchObject({
+    expect(nodeOf(graph.nodes, CHILDREN[1]).kubeObject?.jsonData).toMatchObject({
       apiVersion: 'gateway.networking.k8s.io/v1',
       kind: 'HTTPRoute',
       metadata: { name: 'demo-app', namespace: 'demo' },
@@ -134,7 +234,7 @@ describe('crossplaneMapGraph', () => {
   });
 
   it('carries, beside the status of the map, the trace statuses of the object for a glance to read', () => {
-    const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy));
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy), wrapperOf(K8S.k8s));
 
     expect(data(graph.nodes[0])).toEqual({
       id: APP,
@@ -157,7 +257,7 @@ describe('crossplaneMapGraph', () => {
   });
 
   it('marks the composite and its failing Deployment as errors of the failing-managed fixture, with the reason in the data', () => {
-    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['failing-managed']));
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['failing-managed']), wrapperOf(K8S.k8s));
 
     const statuses: [string, GraphNodeStatus | undefined][] = graph.nodes.map((node) => [`${node.subtitle}/${node.label}`, node.status]);
     expect(statuses).toEqual([
@@ -168,7 +268,7 @@ describe('crossplaneMapGraph', () => {
       ['Service/demo-app', 'success'],
     ]);
     const deployment = nodeOf(graph.nodes, CHILDREN[0]);
-    expect(deployment.kubeObject).toMatchObject({ kind: 'Deployment', metadata: { name: 'demo-app' } });
+    expect(deployment.kubeObject?.jsonData).toMatchObject({ kind: 'Deployment', metadata: { name: 'demo-app' } });
     expect(data(deployment)).toMatchObject({
       status: 'failing',
       ownStatus: 'failing',
@@ -180,7 +280,7 @@ describe('crossplaneMapGraph', () => {
   });
 
   it('keeps the missing HTTPRoute of the missing-ref fixture as an error node without a kubeObject, with its edge', () => {
-    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['missing-ref']));
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['missing-ref']), wrapperOf(K8S.k8s));
 
     expect(graph.nodes).toHaveLength(5);
     const route = nodeOf(graph.nodes, CHILDREN[1]);
@@ -199,7 +299,7 @@ describe('crossplaneMapGraph', () => {
     const snapshot = snapshotOf(fixture, new Set([CHILDREN[0]]));
     // The kind could not be listed, so the cluster returned no Deployment.
     snapshot.objects = fixture.objects.filter((object) => object.kind !== 'Deployment');
-    const graph = crossplaneMapGraph(snapshot);
+    const graph = crossplaneMapGraph(snapshot, wrapperOf(K8S.k8s));
 
     const deployment = nodeOf(graph.nodes, CHILDREN[0]);
     expect(deployment.status).toBe('error');
@@ -209,6 +309,153 @@ describe('crossplaneMapGraph', () => {
 
   it('gives an empty graph for a snapshot without composites', () => {
     expect(crossplaneMapGraph({ composites: [], objects: [], events: [], unreadableIds: new Set(), notices: [] })).toEqual({ nodes: [], edges: [] });
+  });
+
+  it('gives no node a kubeObject without a wrapper, rather than the raw JSON of the object', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy));
+
+    expect(labelled(graph.nodes)).toHaveLength(5);
+    expect(graph.nodes.some((node) => 'kubeObject' in node)).toBe(false);
+  });
+});
+
+describe('headlampKubeObjectWrapper', () => {
+  /** The `kubeObject` of each node, by id. */
+  function kubeObjectsOf(fixture: Fixture, k8s: Partial<HeadlampK8s> | undefined = K8S.k8s): Record<string, NonNullable<GraphNode['kubeObject']>> {
+    const objects: Record<string, NonNullable<GraphNode['kubeObject']>> = {};
+    for (const node of crossplaneMapGraph(snapshotOf(fixture), headlampKubeObjectWrapper(k8s, 'main')).nodes) {
+      if (node.kubeObject) {
+        objects[node.id] = node.kubeObject;
+      }
+    }
+    return objects;
+  }
+
+  it('gives every node a real Headlamp KubeObject, with `_class()` for the map, holding the object and the cluster', () => {
+    const kubeObjects = kubeObjectsOf(FIXTURES.healthy);
+    const fixture = FIXTURES.healthy;
+
+    // Headlamp's `GraphView` calls `KubeObject.isClassOf(node.kubeObject)`, which calls `_class()` on each:
+    // the crash of issue #100 is a node whose `kubeObject` has none.
+    expect(Object.values(kubeObjects).every(isKubeObject)).toBe(true);
+    expect([...Object.keys(kubeObjects)]).toEqual([APP, ...CHILDREN]);
+    // The JSON is the object of the snapshot itself, and the object is not the JSON: it is an instance of a class.
+    expect(kubeObjects[APP].jsonData).toBe(fixture.objects[0]);
+    for (const [id, object] of Object.entries(kubeObjects)) {
+      expect(object).not.toBe(object.jsonData);
+      expect(id).toBe(nodeId(object.jsonData.apiVersion, object.jsonData.kind, object.jsonData.metadata.namespace ?? '', object.jsonData.metadata.name));
+    }
+    // The cluster the map is on, for Headlamp's link to the object's page.
+    expect(Object.values(kubeObjects).every((object) => object.cluster === 'main')).toBe(true);
+  });
+
+  it('instantiates a kind Headlamp knows from its class in `K8s.ResourceClasses`, and asks `makeCustomResourceClass` for none of them', () => {
+    const { k8s, custom } = fakeK8s();
+    const kubeObjects = kubeObjectsOf(FIXTURES.healthy, k8s);
+
+    for (const [id, kind, apiName] of [
+      [CHILDREN[0], 'Deployment', 'deployments'],
+      [CHILDREN[1], 'HTTPRoute', 'httproutes'],
+      [CHILDREN[2], 'ServiceAccount', 'serviceaccounts'],
+      [CHILDREN[3], 'Service', 'services'],
+    ] as const) {
+      const Class = kubeObjects[id]._class();
+      expect(Class.kind).toBe(kind);
+      expect(Class.apiName).toBe(apiName);
+      expect(kubeObjects[id]).toBeInstanceOf(Class);
+    }
+    // Only the composite, a custom resource, needs a class built.
+    expect(custom.map((args) => args.kind)).toEqual(['App']);
+  });
+
+  it('gives a custom resource the class `crd.makeCustomResourceClass` builds from its apiVersion, kind and scope, once per kind', () => {
+    // A second composite, of the same kind and scope, in the same snapshot: one class serves both.
+    const fixture = FIXTURES.healthy;
+    const second: K8sObject = { ...structuredClone(fixture.objects[0]), metadata: { ...fixture.objects[0].metadata, name: 'demo-app-2' } };
+    const snapshot = snapshotOf(fixture);
+    snapshot.objects = [...fixture.objects, second];
+    snapshot.composites = [fixture.objects[0], second];
+    const { k8s, custom } = fakeK8s();
+
+    const graph = crossplaneMapGraph(snapshot, wrapperOf(k8s));
+    const apps = graph.nodes.filter((node) => node.subtitle === 'App');
+
+    expect(apps).toHaveLength(2);
+    expect(custom).toEqual([
+      {
+        apiInfo: [{ group: 'platform.example.io', version: 'v1alpha1' }],
+        isNamespaced: true,
+        kind: 'App',
+        singularName: 'app',
+        pluralName: 'apps',
+      },
+    ]);
+    const AppClass = apps[0].kubeObject?._class();
+    expect(AppClass).toBeDefined();
+    expect(apps[1].kubeObject?._class()).toBe(AppClass);
+    expect(AppClass?.kind).toBe('App');
+    expect(AppClass?.apiName).toBe('apps');
+    expect(AppClass?.apiVersion).toEqual(['platform.example.io/v1alpha1']);
+    expect(AppClass?.isNamespaced).toBe(true);
+    expect(apps.every((node) => isKubeObject(node.kubeObject))).toBe(true);
+  });
+
+  it('builds a class per apiVersion, kind and scope: a cluster-scoped kind and a core-group kind each get their own', () => {
+    const clusterScoped: K8sObject = {
+      apiVersion: 'platform.example.io/v1alpha1',
+      kind: 'ClusterApp',
+      metadata: { name: 'demo-cluster-app' },
+      spec: { crossplane: { resourceRefs: [{ apiVersion: 'v1', kind: 'Secret', name: 'demo-app' }] } },
+      status: { conditions: [{ type: 'Ready', status: 'True' }] },
+    };
+    const secret: K8sObject = { apiVersion: 'v1', kind: 'Secret', metadata: { name: 'demo-app' }, type: 'Opaque' };
+    const snapshot: ClusterSnapshot = { composites: [clusterScoped], objects: [clusterScoped, secret], events: [], unreadableIds: new Set(), notices: [] };
+    const { k8s, custom } = fakeK8s({ Deployment: 'deployments' });
+
+    const graph = crossplaneMapGraph(snapshot, wrapperOf(k8s));
+
+    expect(labelled(graph.nodes)).toEqual(['ClusterApp/demo-cluster-app', 'Secret/demo-app']);
+    expect(custom).toEqual([
+      {
+        apiInfo: [{ group: 'platform.example.io', version: 'v1alpha1' }],
+        isNamespaced: false,
+        kind: 'ClusterApp',
+        singularName: 'clusterapp',
+        pluralName: 'clusterapps',
+      },
+      { apiInfo: [{ group: '', version: 'v1' }], isNamespaced: false, kind: 'Secret', singularName: 'secret', pluralName: 'secrets' },
+    ]);
+    expect(graph.nodes.every((node) => isKubeObject(node.kubeObject))).toBe(true);
+  });
+
+  it('omits the kubeObject of a kind Headlamp has no class for when it offers no makeCustomResourceClass', () => {
+    const { k8s } = fakeK8s({ Deployment: 'deployments' });
+    const withoutCrd = { ResourceClasses: k8s.ResourceClasses } satisfies Partial<HeadlampK8s>;
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy), wrapperOf(withoutCrd));
+
+    // The Deployment Headlamp knows opens; the others have no class to be an instance of, and are not the raw JSON.
+    expect(graph.nodes.filter((node) => node.kubeObject).map((node) => node.id)).toEqual([CHILDREN[0]]);
+    expect(isKubeObject(nodeOf(graph.nodes, CHILDREN[0]).kubeObject)).toBe(true);
+    for (const node of graph.nodes.filter((candidate) => candidate.id !== CHILDREN[0])) {
+      expect(node).not.toHaveProperty('kubeObject');
+    }
+  });
+
+  it('omits every kubeObject in a Headlamp that offers neither ResourceClasses nor makeCustomResourceClass, instead of the raw JSON', () => {
+    for (const k8s of [undefined, {}] as const) {
+      const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy), headlampKubeObjectWrapper(k8s));
+
+      expect(labelled(graph.nodes)).toHaveLength(5);
+      expect(graph.nodes.some((node) => 'kubeObject' in node)).toBe(false);
+    }
+  });
+
+  it('does not read the Secret data of a connection secret: the object is handed to Headlamp as the API returned it', () => {
+    const secret: K8sObject = { apiVersion: 'v1', kind: 'Secret', metadata: { name: 'demo-app' }, data: { password: 'aGVsbG8=' } };
+    const wrapped = wrapperOf()(secret);
+
+    expect(wrapped?.jsonData).toBe(secret);
+    expect(wrapped?._class().kind).toBe('Secret');
   });
 });
 
@@ -300,12 +547,23 @@ describe('registerCrossplaneMapSource', () => {
     expect(source).toBeNull();
     expect(library.mapSources).toEqual([]);
   });
+
+  it('registers the same source in a Headlamp that exposes `K8s` and in one that does not', () => {
+    const withK8s: FakePluginLibraryWithK8s = { ...fakePluginLibrary(), K8s: K8S.k8s };
+    const withoutK8s = fakePluginLibrary();
+
+    expect(registered(withK8s)).toMatchObject({ id: MAP_SOURCE_ID, label: MAP_SOURCE_LABEL, useData: expect.any(Function) });
+    expect(withK8s.mapSources).toHaveLength(1);
+    expect(registered(withoutK8s)).toMatchObject({ id: MAP_SOURCE_ID, label: MAP_SOURCE_LABEL, useData: expect.any(Function) });
+    expect(withoutK8s.mapSources).toHaveLength(1);
+  });
 });
 
 describe('the map source data', () => {
   it('loads nothing until the map asks for the data, then loads the graph once through ApiProxy', async () => {
     const proxy = fakeApiProxy(serving(clusterAnswers(FIXTURES.healthy)));
-    const source = createCrossplaneMapSource({ ApiProxy: proxy });
+    const { k8s } = fakeK8s();
+    const source = createCrossplaneMapSource({ ApiProxy: proxy, K8s: k8s, Utils: { getCluster: () => 'main' } });
 
     expect(proxy.paths).toEqual([]);
     const { result } = renderHook(() => source.useData());
@@ -318,12 +576,40 @@ describe('the map source data', () => {
     }
     expect(labelled(graph.nodes ?? [])).toEqual(['App/demo-app', 'Deployment/demo-app', 'HTTPRoute/demo-app', 'ServiceAccount/demo-app', 'Service/demo-app']);
     expect(graph.nodes?.map((node) => node.status)).toEqual(['success', 'success', 'success', 'success', 'success']);
-    expect(graph.nodes?.every((node) => node.kubeObject !== undefined)).toBe(true);
+    // Every node opens a real Headlamp `KubeObject`, of the cluster the map is on: never the raw JSON, which crashes the map.
+    expect(graph.nodes?.every((node) => isKubeObject(node.kubeObject))).toBe(true);
+    expect(graph.nodes?.every((node) => node.kubeObject?.cluster === 'main')).toBe(true);
     expect(graph.edges).toHaveLength(4);
     // The composites were listed once: the one list request of the composite kind.
     expect(proxy.paths.filter((path) => path === '/apis/platform.example.io/v1alpha1/apps')).toHaveLength(1);
-    // The graph is the one of the snapshot of the same cluster.
-    expect(graph).toEqual(crossplaneMapGraph(await loadCrossplaneMapSnapshot(fakeApiProxy(serving(clusterAnswers(FIXTURES.healthy))))));
+    // The graph is the one of the snapshot of the same cluster, wrapped the same way.
+    expect(graph).toEqual(
+      crossplaneMapGraph(await loadCrossplaneMapSnapshot(fakeApiProxy(serving(clusterAnswers(FIXTURES.healthy)))), wrapperOf(k8s))
+    );
+  });
+
+  it('gives nodes without a kubeObject in a Headlamp whose library has no `K8s`, and still draws the graph', async () => {
+    const source = createCrossplaneMapSource({ ApiProxy: fakeApiProxy(serving(clusterAnswers(FIXTURES.healthy))) });
+    const { result } = renderHook(() => source.useData());
+
+    await waitFor(() => expect(result.current).not.toBeNull());
+
+    expect(labelled(result.current?.nodes ?? [])).toHaveLength(5);
+    expect(result.current?.nodes?.some((node) => 'kubeObject' in node)).toBe(false);
+  });
+
+  it('wraps the nodes for the cluster of the page when the library has no Utils.getCluster', async () => {
+    const previousPathname = window.location.pathname;
+    window.history.replaceState({}, '', '/c/other/map');
+    const source = createCrossplaneMapSource({ ApiProxy: fakeApiProxy(serving(clusterAnswers(FIXTURES.healthy))), K8s: K8S.k8s });
+    const { result } = renderHook(() => source.useData());
+
+    try {
+      await waitFor(() => expect(result.current).not.toBeNull());
+      expect(result.current?.nodes?.every((node) => node.kubeObject?.cluster === 'other')).toBe(true);
+    } finally {
+      window.history.replaceState({}, '', previousPathname);
+    }
   });
 
   it('answers the same graph on every call, without loading again', async () => {

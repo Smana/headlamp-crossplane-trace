@@ -6,7 +6,15 @@ import { buildTrace, nodeId } from '../trace/build';
 import { rollup, type NodeStatus, type RolledUpNode } from '../trace/rollup';
 import type { NodeStatus as ModelStatus } from '../trace/status';
 import type { K8sObject } from '../trace/types';
-import { headlampClusterReader, SIDEBAR_ICON_DATA, type HeadlampApiProxy, type HeadlampPluginLib } from '../xr/headlamp';
+import {
+  currentCluster,
+  headlampClusterReader,
+  SIDEBAR_ICON_DATA,
+  type HeadlampK8s,
+  type HeadlampKubeObjectClass,
+  type HeadlampApiProxy,
+  type HeadlampPluginLib,
+} from '../xr/headlamp';
 import { loadSnapshot, type ClusterSnapshot } from '../xr/loader';
 import { buildMapGraph, type CrossplaneMapNode } from '../map/source';
 
@@ -62,16 +70,29 @@ export interface CrossplaneMapGraph {
 const EMPTY_GRAPH: CrossplaneMapGraph = { nodes: [], edges: [] };
 
 /**
+ * How the graph wraps a cluster object as Headlamp's map reads it in
+ * `GraphNode.kubeObject`. Resolves to `undefined` for a node that gets none:
+ * `headlampKubeObjectWrapper` does so in a Headlamp that cannot build one.
+ */
+export type KubeObjectWrapper = (object: K8sObject) => GraphNode['kubeObject'] | undefined;
+
+/** A node without a `kubeObject`: what a graph built without a wrapper draws. */
+const NO_KUBE_OBJECT: KubeObjectWrapper = () => undefined;
+
+/**
  * The graph of a loader snapshot, in Headlamp's `GraphNode` and `GraphEdge`.
  *
  * The nodes and the edges are those of `buildMapGraph`; each node additionally
  * carries its `kubeObject`, the object of the snapshot the node was traced
- * from, and its status. A reference whose object is absent, missing or not
- * readable, is a node without a `kubeObject`, as it has none to open.
+ * from, wrapped by `wrapKubeObject` as a real Headlamp `KubeObject`
+ * (`headlampKubeObjectWrapper`, which the map source passes), and its
+ * status. A reference whose object is absent, missing or not readable, is a
+ * node without a `kubeObject`, as it has none to open. Without a wrapper no
+ * node carries one: the graph stays testable without Headlamp.
  *
  * Pure: the snapshot is not mutated.
  */
-export function crossplaneMapGraph(snapshot: ClusterSnapshot): CrossplaneMapGraph {
+export function crossplaneMapGraph(snapshot: ClusterSnapshot, wrapKubeObject: KubeObjectWrapper = NO_KUBE_OBJECT): CrossplaneMapGraph {
   const rollups = snapshot.composites.map((composite) =>
     rollup(buildTrace(composite, snapshot.objects, snapshot.events, snapshot.unreadableIds))
   );
@@ -85,7 +106,7 @@ export function crossplaneMapGraph(snapshot: ClusterSnapshot): CrossplaneMapGrap
     collectRolledUp(root, rolledUp);
   }
   return {
-    nodes: nodes.map((node) => graphNode(node, objects.get(node.id), rolledUp.get(node.id))),
+    nodes: nodes.map((node) => graphNode(node, objects.get(node.id), rolledUp.get(node.id), wrapKubeObject)),
     edges,
   };
 }
@@ -104,36 +125,106 @@ function collectRolledUp(node: RolledUpNode, into: Map<string, RolledUpNode>): v
 /**
  * One traced object as Headlamp's map draws it. `rolledUp` is the node of the
  * rollup `buildMapGraph` took this node from; it is always found, since both
- * read the same trees.
+ * read the same trees. The node carries a `kubeObject` only when it has an
+ * object and `wrapKubeObject` builds one for it.
  */
-function graphNode(node: CrossplaneMapNode, object: K8sObject | undefined, rolledUp: RolledUpNode | undefined): GraphNode {
+function graphNode(
+  node: CrossplaneMapNode,
+  object: K8sObject | undefined,
+  rolledUp: RolledUpNode | undefined,
+  wrapKubeObject: KubeObjectWrapper
+): GraphNode {
   if (!rolledUp) {
     throw new Error(`No rolled-up node for ${node.id}`);
   }
   const data: CrossplaneGraphNodeData = { ...node, nodeStatus: rolledUp.nodeStatus, stale: rolledUp.stale };
+  const kubeObject = object ? wrapKubeObject(object) : undefined;
   return {
     id: node.id,
     label: node.name,
     subtitle: node.kind,
     status: graphNodeStatus(node.status),
-    ...(object ? { kubeObject: headlampKubeObject(object) } : {}),
+    ...(kubeObject ? { kubeObject } : {}),
     data,
   };
 }
 
 /**
- * The cluster object as Headlamp's map reads it in `GraphNode.kubeObject`.
- *
- * The SDK types that field as its `KubeObject` class, whose instances only
- * Headlamp's own modules create, and Headlamp's plugin library does not export
- * the class for a plugin to construct. Everything the map reads of it, the
- * details drawer (`KubeObjectDetails`: `kind` and `metadata`, with the details
- * of the current cluster), the node's icon, the namespace filter and the
- * grouping, is the object's own `kind`, `apiVersion` and `metadata`, which the
- * API's object carries as it is. The cast is here, once, for that reason.
+ * The API group and version of an object's `apiVersion`: `group/version`
+ * gives both, and the core group's `v1` alone gives the empty group.
  */
-function headlampKubeObject(object: K8sObject): GraphNode['kubeObject'] {
-  return object as unknown as GraphNode['kubeObject'];
+export function apiGroupVersion(apiVersion: string): { group: string; version: string } {
+  const slash = apiVersion.indexOf('/');
+  return slash === -1
+    ? { group: '', version: apiVersion }
+    : { group: apiVersion.slice(0, slash), version: apiVersion.slice(slash + 1) };
+}
+
+/**
+ * The plural of a kind as the API names most of them, for the list and
+ * details routes of a custom resource's class: `App` gives `apps`, `Policy`
+ * `policies`, `Ingress` `ingresses`. A definition may name another plural;
+ * Headlamp's own class of a kind it knows is used instead wherever there is
+ * one, and this only shapes the link to the resource's page.
+ */
+function pluralNameOf(kind: string): string {
+  const lower = kind.toLowerCase();
+  if (lower.endsWith('y')) {
+    return `${lower.slice(0, -1)}ies`;
+  }
+  return lower.endsWith('s') || lower.endsWith('x') ? `${lower}es` : `${lower}s`;
+}
+
+/**
+ * Wraps cluster objects as Headlamp's map reads them in `GraphNode.kubeObject`.
+ *
+ * Headlamp's `GraphView` calls `KubeObject.isClassOf(node.kubeObject)` on
+ * every node, which calls `_class()` on it. Only a real Headlamp `KubeObject`
+ * has that method: the API's JSON object, which has none, throws
+ * `TypeError: ... _class is not a function` and the map does not draw.
+ *
+ * A kind Headlamp knows, a class of `K8s.ResourceClasses` such as
+ * `Deployment`, `Service`, `ConfigMap`, `Pod` or `Secret`, is instantiated
+ * from its own class. Any other kind, a Crossplane composite, a composed
+ * managed resource or a custom resource of another operator, gets the class
+ * `K8s.crd.makeCustomResourceClass` builds from its API group, version and
+ * kind, built once per `apiVersion`, kind and scope. `cluster` is the cluster
+ * the map is on, which Headlamp's details link of the object needs.
+ *
+ * A Headlamp whose `K8s` offers neither, or no `K8s` at all, gives `undefined`:
+ * the node is drawn without a `kubeObject`, without a details drawer, rather
+ * than with an object that crashes the map.
+ */
+export function headlampKubeObjectWrapper(k8s: Partial<HeadlampK8s> | undefined, cluster?: string): KubeObjectWrapper {
+  // Both members are read as the SDK declares them, and checked before use.
+  const resourceClasses: HeadlampK8s['ResourceClasses'] | undefined = k8s?.ResourceClasses;
+  const makeCustomResourceClass: HeadlampK8s['crd']['makeCustomResourceClass'] | undefined = k8s?.crd?.makeCustomResourceClass;
+  /** The class of each custom kind, by `apiVersion|kind|isNamespaced`. */
+  const customClasses = new Map<string, HeadlampKubeObjectClass>();
+  return (object) => {
+    const ResourceClass: HeadlampKubeObjectClass | undefined = resourceClasses?.[object.kind];
+    if (typeof ResourceClass === 'function') {
+      return new ResourceClass(object, cluster);
+    }
+    if (typeof makeCustomResourceClass !== 'function') {
+      return undefined;
+    }
+    const { group, version } = apiGroupVersion(object.apiVersion);
+    const isNamespaced = Boolean(object.metadata.namespace);
+    const key = `${object.apiVersion}|${object.kind}|${isNamespaced}`;
+    let CustomClass = customClasses.get(key);
+    if (!CustomClass) {
+      CustomClass = makeCustomResourceClass({
+        apiInfo: [{ group, version }],
+        isNamespaced,
+        kind: object.kind,
+        singularName: object.kind.toLowerCase(),
+        pluralName: pluralNameOf(object.kind),
+      });
+      customClasses.set(key, CustomClass);
+    }
+    return new CustomClass(object, cluster);
+  };
 }
 
 /** The source's icon: the CNCF Crossplane logo the sidebar entry shows, drawn from the same bundled paths, so nothing is fetched for it. */
@@ -157,15 +248,20 @@ export function loadCrossplaneMapSnapshot(proxy: HeadlampApiProxy): Promise<Clus
  * no surface for the loader's notices; a kind that could not be listed stays
  * on the map as a not readable node, as in the composite resource list, and a
  * load that fails as a whole gives an empty graph rather than an error.
+ *
+ * Each node's object is wrapped as a real Headlamp `KubeObject` from the
+ * library's `K8s` (`headlampKubeObjectWrapper`), for the cluster the map is
+ * on, read when the load resolves: a library without `K8s` leaves the nodes
+ * without one.
  */
-function useCrossplaneMapGraph(load: () => Promise<ClusterSnapshot>): CrossplaneMapGraph | null {
+function useCrossplaneMapGraph(load: () => Promise<ClusterSnapshot>, lib: Pick<HeadlampPluginLib, 'K8s' | 'Utils'>): CrossplaneMapGraph | null {
   const [graph, setGraph] = useState<CrossplaneMapGraph | null>(null);
   useEffect(() => {
     let cancelled = false;
     load().then(
       (snapshot) => {
         if (!cancelled) {
-          setGraph(crossplaneMapGraph(snapshot));
+          setGraph(crossplaneMapGraph(snapshot, headlampKubeObjectWrapper(lib.K8s, currentCluster(lib.Utils))));
         }
       },
       () => {
@@ -177,26 +273,29 @@ function useCrossplaneMapGraph(load: () => Promise<ClusterSnapshot>): Crossplane
     return () => {
       cancelled = true;
     };
-  }, [load]);
+  }, [load, lib]);
   return graph;
 }
 
-/** The members of Headlamp's plugin library the map source registers through, by the SDK's own types. */
-type MapSourceLibrary = Pick<HeadlampPluginLib, 'ApiProxy'> & Pick<RegistryModule, 'registerMapSource'>;
+/** The members of Headlamp's plugin library the map source loads through: the API, and what wraps a node's object with a Headlamp class. */
+type MapSourceLibrary = Pick<HeadlampPluginLib, 'ApiProxy' | 'K8s' | 'Utils'>;
 
 /**
  * Creates the map source: `{ id, label, icon, useData }`, the shape Headlamp's
  * map loads. The graph is loaded when the map calls `useData`, and once: the
- * source keeps the same `load` for every call.
+ * source keeps the same `load` for every call. Each node's object is wrapped
+ * as a real Headlamp `KubeObject` from `lib.K8s` (`headlampKubeObjectWrapper`),
+ * for the cluster Headlamp is on (`lib.Utils`); a library without `K8s` gives
+ * nodes without one, which the map draws without a details drawer.
  */
-export function createCrossplaneMapSource(lib: Pick<HeadlampPluginLib, 'ApiProxy'>): MapSource {
+export function createCrossplaneMapSource(lib: MapSourceLibrary): MapSource {
   const load = () => loadCrossplaneMapSnapshot(lib.ApiProxy);
   return {
     id: MAP_SOURCE_ID,
     label: MAP_SOURCE_LABEL,
     icon: mapSourceIcon(),
     useData() {
-      return useCrossplaneMapGraph(load);
+      return useCrossplaneMapGraph(load, lib);
     },
   };
 }
@@ -217,11 +316,11 @@ export function registerCrossplaneMapSource(registry: HeadlampRegistry): MapSour
     return null;
   }
   // Both members are read as the SDK declares them, and checked before use.
-  const { registerMapSource, ApiProxy } = registry as MapSourceLibrary;
+  const { registerMapSource, ApiProxy, K8s, Utils } = registry as MapSourceLibrary & Pick<RegistryModule, 'registerMapSource'>;
   if (typeof registerMapSource !== 'function' || typeof ApiProxy?.request !== 'function') {
     return null;
   }
-  const source = createCrossplaneMapSource({ ApiProxy });
+  const source = createCrossplaneMapSource({ ApiProxy, K8s, Utils });
   registerMapSource(source);
   return source;
 }
