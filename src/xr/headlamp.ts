@@ -1,15 +1,18 @@
 import type { ComponentType } from 'react';
+import { useParams } from 'react-router-dom';
 import type { K8sObject } from '../trace/types';
 import { TRACE_ROUTE } from './rows';
 
 /**
  * The few Headlamp plugin APIs this plugin uses, typed structurally.
  *
- * The plugin does not depend on a Headlamp npm package: Headlamp's own build
- * hands a plugin its library as the `globalThis.pluginLib` object, the same
- * object the published package's imports resolve to. `headlampPluginLib` reads
- * it when the plugin runs inside Headlamp, and returns `null` anywhere else
- * (Storybook, tests), where nothing is registered.
+ * Headlamp's own build hands a plugin its library as the `globalThis.pluginLib`
+ * object, the same object the published package's imports resolve to once
+ * `@kinvolk/headlamp-plugin` has built the bundle: it maps `react-router-dom`
+ * to `pluginLib.ReactRouter`, so `useParams` below is Headlamp's router's.
+ * `headlampPluginLib` reads the library when the plugin runs inside Headlamp,
+ * and returns `null` anywhere else (Storybook, tests), where nothing is
+ * registered.
  */
 
 /** Headlamp's `registerSidebarEntry` argument. */
@@ -57,7 +60,8 @@ export interface HeadlampRouter {
   /**
    * React Router v5's `useParams`: the parameters of the route that rendered
    * the page. Headlamp v0.45 renders a registered route without `props.match`,
-   * so the trace page reads them here first.
+   * so the trace page reads them itself as well, beside the `match` its route's
+   * component builds with `useTraceRouteMatch`.
    */
   useParams?(): Record<string, string | undefined>;
 }
@@ -222,6 +226,18 @@ export function clusterPath(lib: Pick<HeadlampPluginLib, 'Utils'>, path: string)
 /** The path of the page the plugin is on, in a browser; `undefined` anywhere else, such as a test. */
 function pagePath(): string | undefined {
   return typeof window === 'undefined' ? undefined : window.location.pathname;
+}
+
+/**
+ * The trace route's `match`, as the route's component hands it to the trace
+ * page: the parameters React Router's `useParams()` gives the route the
+ * component is rendered on, which Headlamp's router decodes. Only the five of
+ * `TRACE_ROUTE`, `group`, `version`, `kind`, `namespace` and `name`, are kept;
+ * a route that leaves one out gives `{}`, which the page answers with its
+ * request to open a composite resource.
+ */
+export function useTraceRouteMatch(): NonNullable<HeadlampRouteProps['match']> {
+  return { params: traceParamsOf(useParams()) ?? {} };
 }
 
 /**
