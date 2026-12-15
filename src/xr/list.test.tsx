@@ -294,6 +294,21 @@ describe('CompositeResourceListView', () => {
     expect(table().body.getAllByRole('link')).toHaveLength(5);
   });
 
+  it.each(['light', 'dark'] as const)('keeps the Kind and Namespace labels shrunk while no filter is active, so they do not overlap the "All kinds" and "All namespaces" option under the %s theme', (scheme) => {
+    renderAt(<CompositeResourceListView rows={variedRows()} now={() => NOW} />, '/crossplane', scheme);
+
+    for (const name of ['Kind', 'Namespace']) {
+      const control = screen.getByLabelText(name) as HTMLSelectElement;
+      expect(control.value).toBe('');
+      // The label MUI draws from `label=`: shrunk into the outline, not floating over the selected option.
+      const label = control.ownerDocument.querySelector(`label[for="${control.id}"]`);
+      expect(label?.textContent).toBe(name);
+      expect(label?.getAttribute('data-shrink')).toBe('true');
+    }
+    expect(screen.getByText('All kinds', { selector: 'option' }).tagName).toBe('OPTION');
+    expect(screen.getByText('All namespaces', { selector: 'option' }).tagName).toBe('OPTION');
+  });
+
   it.each(['light', 'dark'] as const)('keeps the filter through Back and Forward under the %s theme', (scheme) => {
     const { location, history } = renderAt(<CompositeResourceListView rows={variedRows()} now={() => NOW} />, '/crossplane?status=Failing', scheme);
 

@@ -4,7 +4,7 @@
 # The archive URL and checksum are templates. `scripts/checksum.sh --update` replaces the
 # checksum with the one of the tarball built by `npm run package` at release time; the URL
 # follows the GitHub Release of the same version.
-version: "0.2.0"
+version: "0.2.1"
 name: headlamp-crossplane-trace
 displayName: Crossplane Trace
 createdAt: "" # Set by Artifact Hub on first import
@@ -21,6 +21,6 @@ annotations:
   headlamp/plugin/version-compat: ">=0.45"
   headlamp/plugin/distro-compat: app,in-cluster,web,docker-desktop
   # Template: the GitHub Release asset of this version.
-  headlamp/plugin/archive-url: https://github.com/Smana/headlamp-crossplane-trace/releases/download/v0.2.0/headlamp-crossplane-trace-0.2.0.tar.gz
+  headlamp/plugin/archive-url: https://github.com/Smana/headlamp-crossplane-trace/releases/download/v0.2.1/headlamp-crossplane-trace-0.2.1.tar.gz
   # Template: replaced by `scripts/checksum.sh --update` with `sha256:<hex>` of the released tarball.
   headlamp/plugin/archive-checksum: sha256:0000000000000000000000000000000000000000000000000000000000000000
