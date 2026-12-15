@@ -1,0 +1,44 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Check that the tag matches package.json, name the tarball after the version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "v${version}" = "${{ github.ref_name }}"
+          echo "TARBALL=headlamp-crossplane-trace-${version}.tar.gz" >> "${GITHUB_ENV}"
+      - run: npm run build
+      - run: npm run package
+      - name: Checksum the tarball that is uploaded
+        run: scripts/checksum.sh --no-build > "${TARBALL}.sha256"
+      - name: Attach the tarball and its checksum to the release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: |
+            ${{ env.TARBALL }}
+            ${{ env.TARBALL }}.sha256
+      - name: Record the checksum for Artifact Hub
+        continue-on-error: true
+        run: |
+          scripts/checksum.sh --update --no-build
+          if git diff --quiet artifacthub-pkg.yml; then
+            echo "artifacthub-pkg.yml already carries the checksum."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add artifacthub-pkg.yml
+            git commit -m "chore(release): record the ${{ github.ref_name }} archive checksum"
+            git push origin HEAD:main
+          fi
