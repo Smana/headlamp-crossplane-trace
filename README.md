@@ -128,10 +128,9 @@ You need Node.js 24 or later, npm, and a Headlamp that loads plugins.
 
 3. Start Headlamp with the folder in place and connect it to a cluster that runs Crossplane v2.
 
-   The bundle registers itself while Headlamp loads it. Headlamp v0.45 and later evaluate
-   `dist/main.js` as a plain browser script, so the sidebar entry, the pages and the map source are
-   registered as soon as the script runs. A loader that exports the plugin to `module.exports` and
-   calls its `initialize` gets the same registrations, and nothing is registered twice.
+   The bundle registers itself while Headlamp loads it. Headlamp evaluates `main.js` as a plain
+   browser script, so the sidebar entry, the pages and the map source are registered as soon as
+   the script runs, and nothing is registered twice.
 
 Open Headlamp and select **Crossplane** in the sidebar. The plugin registers two pages:
 
