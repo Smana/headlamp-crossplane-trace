@@ -1,0 +1,4 @@
+# What `npm test` in this directory leaves behind.
+node_modules/
+test-results/
+playwright-report/

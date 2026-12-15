@@ -3,8 +3,8 @@
 Scripts that stand up what the plugin is run against end to end: a `kind`
 cluster with Crossplane v2.5.0 and three composite resources, and the official
 Headlamp container, version `0.45.0` or `0.46.0`, with the packaged plugin in
-its plugins directory. They only set up the environment; Playwright specs and
-the CI workflow that drives them come separately.
+its plugins directory. The Playwright specs in `specs/` then drive the plugin
+through that Headlamp.
 
 ## Prerequisites
 
@@ -12,6 +12,8 @@ the CI workflow that drives them come separately.
 - `kind`, `kubectl`, `helm` and `curl` on the `PATH`.
 - Node.js 24 and `npm ci` run once in the repository: `headlamp.sh` builds and
   packages the plugin with `npm run build` and `npm run package`.
+- For the specs, `npm ci` once in `e2e/`: it has its own `package.json` with
+  Playwright, so the root package does not change.
 - Internet access from the host (the Helm chart and the `kind` node image) and
   from the cluster (Crossplane pulls the two composition functions, and the
   healthy composite pulls `registry.k8s.io/pause:3.10`).
@@ -28,6 +30,53 @@ e2e/teardown.sh        # stops Headlamp and deletes the cluster
 `setup.sh` is idempotent: run on an existing cluster it upgrades Crossplane to
 the pinned version, re-applies the manifests and waits again for the three
 composites.
+
+## Run the Playwright specs
+
+With the cluster up, run the specs against each Headlamp version in turn:
+`headlamp.sh` replaces the Headlamp container it finds, so the second run
+takes the first one's place. Chromium for Playwright is installed on first use.
+
+```sh
+(cd e2e && npm ci)
+(cd e2e && npx playwright install chromium)
+
+e2e/headlamp.sh 0.45.0
+(cd e2e && HEADLAMP_VERSION=0.45.0 npm test)
+
+e2e/headlamp.sh 0.46.0
+(cd e2e && HEADLAMP_VERSION=0.46.0 npm test)
+
+e2e/teardown.sh
+```
+
+`npm test` in `e2e/` is `playwright test`: it opens Headlamp at
+`http://127.0.0.1:4466` and runs the five tests of
+`specs/crossplane-trace.playwright.ts` on both versions alike:
+
+| Spec | What it checks |
+| --- | --- |
+| Composite resource list | The three composites are listed worst-first: `clusterapp-missing-ref` (Missing), then `app-failing` (Failing), then `app-healthy` (Ready); the header counts them. |
+| Composite resource list | Both definitions are listed: the `App` kind with its namespace and the `ClusterApp` kind without one. |
+| Trace of `app-failing` | The root-cause callout and the tree name the failing Deployment. |
+| Trace of `clusterapp-missing-ref` | The deleted ConfigMap is shown as `Missing`, in the callout and in the tree. |
+| Headlamp's map | The `Crossplane` source is listed, enabled and selectable, and draws the composites and their composed resources. |
+
+Settings, as environment variables:
+
+| Variable | Default |
+| --- | --- |
+| `HEADLAMP_URL` | `http://127.0.0.1:4466` |
+| `HEADLAMP_CLUSTER` | unset: the specs use the cluster Headlamp opens by itself, the only one of the environment. Set it when Headlamp has more than one. |
+| `HEADLAMP_VERSION` | `unset`; recorded in the report, so a run's results name the Headlamp version. |
+
+A failing run keeps a trace of what Playwright saw in `e2e/test-results/`.
+`npm run list` in `e2e/` prints the tests without running them, and `npm run
+tsc` typechecks them.
+
+The root `npm run test` (Vitest) also matches `specs/crossplane-trace.spec.ts`,
+which only loads the Playwright suite; under Vitest that file registers one
+skipped test instead, so the root run stays green without Playwright installed.
 
 ## What the cluster holds
 

@@ -1,0 +1,21 @@
+{
+  "name": "headlamp-crossplane-trace-e2e",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Playwright end-to-end specs of the plugin, run against the Headlamp that e2e/headlamp.sh starts.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "playwright test",
+    "list": "playwright test --list",
+    "tsc": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "^24",
+    "typescript": "~5.9.0"
+  }
+}
