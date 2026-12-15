@@ -268,7 +268,8 @@ describe('traceTargetOf', () => {
   });
 
   it('round-trips with traceRouteOf and traceRouteParams: the route of a composite names it back', () => {
-    for (const target of [namespaced, cluster]) {
+    const targets: Array<{ apiVersion: string; kind: string; name: string; namespace?: string }> = [namespaced, cluster];
+    for (const target of targets) {
       const route = traceRouteOf({ ...target, namespace: target.namespace ?? '' });
       expect(traceTargetOf(traceRouteParams(undefined, undefined, `/c/prod${route}`))).toEqual(target);
     }
