@@ -5,10 +5,10 @@ import { TracePage } from './xr/trace';
 
 /**
  * Headlamp plugin entrypoint. Headlamp loads the plugin bundle and exposes its
- * own library as `globalThis.pluginLib`. The bundle calls `initialize()` itself
- * while it is evaluated, in `vite.plugin.config.ts`, and a loader that exports
- * the plugin to `module.exports` may call `initialize()` as well: either way it
- * runs once per Headlamp library.
+ * own library as `globalThis.pluginLib`. The bundle calls `initialize()` while
+ * it is evaluated: `@kinvolk/headlamp-plugin` builds `main.js` as a UMD module
+ * that Headlamp runs once as a plain script, and nothing in Headlamp calls the
+ * bundle's default export afterwards.
  *
  * It registers the `Crossplane` sidebar entry, the composite resource list at
  * `/crossplane`, the trace page at
@@ -39,3 +39,5 @@ export default function initialize(): void {
   registerCrossplaneMapSource(lib);
   registered.add(lib);
 }
+
+initialize();

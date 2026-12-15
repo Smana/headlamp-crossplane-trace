@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const FIXTURES_DIR = new URL('../fixtures/', import.meta.url);
+const FIXTURES_DIR = join(import.meta.dirname, '../fixtures/');
 
 /** Every fixture file under fixtures/, in a stable order. */
 function fixtureFiles(): string[] {
@@ -17,7 +18,7 @@ interface Fixture {
 }
 
 function loadFixture(file: string): Fixture {
-  return JSON.parse(readFileSync(new URL(file, FIXTURES_DIR), 'utf8')) as Fixture;
+  return JSON.parse(readFileSync(join(FIXTURES_DIR, file), 'utf8')) as Fixture;
 }
 
 describe('fixtures', () => {

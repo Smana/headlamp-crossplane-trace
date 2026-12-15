@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const SRC = new URL('./', import.meta.url).pathname;
+const SRC = join(import.meta.dirname, './');
 
 /** Every non-test source file under src/, in a stable order. */
 function sourceFiles(directory = SRC): string[] {

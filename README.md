@@ -97,31 +97,29 @@ flowchart LR
 
 You need Node.js 24 or later, npm, and a Headlamp that loads plugins.
 
-1. Build the plugin bundle:
+1. Build the plugin package with the official Headlamp plugin toolchain:
 
    ```sh
    npm ci
-   npm run build
+   npm run package
    ```
 
-   `npm run build` writes two files: `dist/main.js`, the bundle Headlamp loads, and
-   `dist/package.json`, the manifest Headlamp reads before it loads the bundle.
+   `npm run package` builds `dist/main.js`, the bundle Headlamp loads, and packs it with the
+   repository's `package.json` into `headlamp-crossplane-trace-<version>.tar.gz`. The bundle takes
+   React and Headlamp's library from Headlamp itself, so the package installs nothing from npm.
 
-2. Copy both files into a `headlamp-crossplane-trace` folder inside Headlamp's plugins
-   directory: the manifest as the folder's `package.json`, the bundle as `dist/main.js`, keeping
-   this layout:
+2. Unpack the tarball into a `headlamp-crossplane-trace` folder inside Headlamp's plugins
+   directory, keeping this layout:
 
    ```text
    <plugins directory>/headlamp-crossplane-trace/
-   ├── package.json       (dist/package.json)
-   └── dist/
-        └── main.js
+   ├── package.json       (the plugin's package.json, which Headlamp reads before the bundle)
+   └── main.js
    ```
 
-   The manifest declares `@kinvolk/headlamp-plugin`, which is how Headlamp tells a compatible
-   plugin from one it should disable. Use the manifest `npm run build` writes rather than the
-   repository's own `package.json`, which does not declare it: the plugin takes Headlamp's library
-   from Headlamp itself and never installs that package.
+   Headlamp fetches `main.js` and `package.json` from that folder. The `package.json` declares
+   `@kinvolk/headlamp-plugin`, which is how Headlamp tells a compatible plugin from one it should
+   disable.
 
    The plugins directory is `~/.config/Headlamp/plugins` on Linux,
    `~/Library/Application Support/Headlamp/plugins` on macOS and `%APPDATA%\Headlamp\plugins` on
@@ -158,19 +156,19 @@ npm run tsc             # typecheck, no emit
 npm run lint            # ESLint, zero warnings allowed
 npm run test            # Vitest, including a smoke test over fixtures/*.json
 npm run storybook-build # static Storybook in storybook-static/
-npm run build           # the Headlamp plugin bundle in dist/main.js and its manifest in dist/package.json
+npm run build           # the Headlamp plugin bundle in dist/main.js
+npm run package         # the plugin tarball for Headlamp's plugins directory
 ```
 
 `npm run storybook` starts Storybook on <http://localhost:6006>. The `healthy`, `failing-managed`
 and `missing-ref` fixtures each have a story for the list, the trace page and the map source, so you
 can work on the UI without a cluster.
 
-`npm run build` uses `vite.plugin.config.ts`, a config separate from the one Vitest and Storybook
-load. The bundle takes React from Headlamp's own plugin library and includes nothing else from this
-repository. When it is evaluated as a plain browser script, with Headlamp's plugin library as the
-global `pluginLib` and no CommonJS `module`, it calls `initialize()` itself; under a CommonJS loader
-it exports the plugin to `module.exports` instead. `src/index.bundle.test.ts` builds the bundle and
-exercises both.
+The scripts are the ones `@kinvolk/headlamp-plugin` 0.14 provides; there is no custom Vite or
+Vitest config. The bundle is a UMD module that takes React from Headlamp's own plugin library, the
+global `pluginLib`, and includes nothing else from this repository. Headlamp evaluates it once as a
+plain browser script, and it registers the plugin while it is evaluated. `src/index.bundle.test.ts`
+builds the bundle with the toolchain's config and loads it the way Headlamp does.
 
 ### Fixtures
 

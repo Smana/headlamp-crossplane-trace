@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { buildTrace } from '../trace/build';
@@ -14,11 +15,11 @@ interface Fixture {
   events: K8sEvent[];
 }
 
-const FIXTURES_DIR = new URL('../../fixtures/', import.meta.url);
+const FIXTURES_DIR = join(import.meta.dirname, '../../fixtures/');
 
 /** Loads a fixture the way `src/trace/rollup.test.ts` does. */
 function loadFixture(file: string): Fixture {
-  return JSON.parse(readFileSync(new URL(file, FIXTURES_DIR), 'utf8')) as Fixture;
+  return JSON.parse(readFileSync(join(FIXTURES_DIR, file), 'utf8')) as Fixture;
 }
 
 function markupOf(file: string, unreadableIds: ReadonlySet<string> = new Set(), notices: string[] = []): string {
