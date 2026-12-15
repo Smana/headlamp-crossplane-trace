@@ -1,0 +1,55 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":preserveSemverRanges"],
+  "assignees": ["Smana"],
+  "labels": ["dependencies"],
+  "rangeStrategy": "bump",
+  "packageRules": [
+    {
+      "description": "Headlamp plugin toolchain: one pull request per release, with the changelog.",
+      "matchPackageNames": ["@kinvolk/headlamp-plugin"],
+      "groupName": "headlamp plugin toolchain",
+      "rangeStrategy": "replace",
+      "automerge": false
+    },
+    {
+      "description": "React stays on the major version Headlamp ships (React 18).",
+      "matchPackageNames": ["react", "react-dom", "@types/react", "@types/react-dom"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "react 18"
+    },
+    {
+      "description": "Storybook packages move together.",
+      "matchPackageNames": ["storybook", "@storybook/**"],
+      "groupName": "storybook",
+      "rangeStrategy": "replace"
+    },
+    {
+      "description": "Other development dependencies, grouped per area.",
+      "matchDepTypes": ["devDependencies"],
+      "groupName": "development dependencies"
+    },
+    {
+      "description": "Node.js version in mise.toml, package.json engines and CI: minor and patch updates only.",
+      "matchPackageNames": ["node"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "node.js"
+    },
+    {
+      "description": "GitHub Actions, including the digest of the SHA-pinned ones.",
+      "matchDepTypes": ["action"],
+      "groupName": "github actions",
+      "pinDigests": true
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Node.js version pinned in mise.toml.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^mise\\.toml$/"],
+      "matchStrings": ["node\\s*=\\s*\"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "node",
+      "datasourceTemplate": "node-version"
+    }
+  ]
+}

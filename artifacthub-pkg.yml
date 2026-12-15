@@ -1,0 +1,26 @@
+# Artifact Hub package metadata for the Headlamp plugin.
+# https://artifacthub.io/docs/topics/metadata/headlamp-plugin/
+#
+# The archive URL and checksum are templates. `scripts/checksum.sh --update` replaces the
+# checksum with the one of the tarball built by `npm run package` at release time; the URL
+# follows the GitHub Release of the same version.
+version: "0.2.0"
+name: headlamp-crossplane-trace
+displayName: Crossplane Trace
+createdAt: "" # Set by Artifact Hub on first import
+description: >-
+  Trace any Crossplane v2 composite resource in Headlamp: list every composite with the failing
+  ones first, and follow one click down to the deepest managed resource that is not Ready, with
+  the reason, the Warning events and the path to it.
+license: Apache-2.0
+logoURL: "" # Optional: URL of a square PNG logo, for example the repository's social preview
+homeURL: https://github.com/Smana/headlamp-crossplane-trace
+readmeURL: https://raw.githubusercontent.com/Smana/headlamp-crossplane-trace/main/README.md
+installURL: https://github.com/Smana/headlamp-crossplane-trace#install
+annotations:
+  headlamp/plugin/version-compat: ">=0.45"
+  headlamp/plugin/distro-compat: app,in-cluster,web,docker-desktop
+  # Template: the GitHub Release asset of this version.
+  headlamp/plugin/archive-url: https://github.com/Smana/headlamp-crossplane-trace/releases/download/v0.2.0/headlamp-crossplane-trace-0.2.0.tar.gz
+  # Template: replaced by `scripts/checksum.sh --update` with `sha256:<hex>` of the released tarball.
+  headlamp/plugin/archive-checksum: sha256:0000000000000000000000000000000000000000000000000000000000000000

@@ -1,0 +1,6 @@
+# Artifact Hub repository metadata.
+# https://artifacthub.io/docs/topics/repositories/headlamp-plugins/
+repositoryID: "" # Fill in with the Artifact Hub repository ID after adding the repository on artifacthub.io
+owners:
+  - name: Smana
+    email: "" # Optional: the maintainer's contact address
