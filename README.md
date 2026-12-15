@@ -95,26 +95,61 @@ flowchart LR
 
 ## Install
 
-You need Node.js 24 or later, npm, and a Headlamp that loads plugins.
+You need a Headlamp that loads plugins. Headlamp 0.45 or later is supported, in the desktop app,
+in the in-cluster and web builds, and in Docker Desktop.
 
-1. Build the plugin package with the official Headlamp plugin toolchain:
+### From Artifact Hub
+
+The plugin is packaged for [Artifact Hub](https://artifacthub.io) as `headlamp-crossplane-trace`,
+with its metadata in `artifacthub-pkg.yml`. Once it is listed there, Headlamp's plugin catalog
+shows it: open **Settings → Plugins** in Headlamp, find *Crossplane Trace* in the catalog and
+choose **Install**. Headlamp downloads the archive, checks its `headlamp/plugin/archive-checksum`,
+and unpacks it into the plugins directory under the plugin's name.
+
+### Manually
+
+To install a release tarball, or one you built yourself, into Headlamp's plugins directory:
+
+1. Get the tarball `headlamp-crossplane-trace-<version>.tar.gz`, either from the
+   [GitHub Releases](https://github.com/Smana/headlamp-crossplane-trace/releases) of this
+   repository, or by building it with the official Headlamp plugin toolchain. You need Node.js 24
+   or later and npm for the build:
 
    ```sh
    npm ci
+   npm run build
    npm run package
    ```
 
-   `npm run package` builds `dist/main.js`, the bundle Headlamp loads, and packs it with the
-   repository's `package.json` into `headlamp-crossplane-trace-<version>.tar.gz`. The bundle takes
-   React and Headlamp's library from Headlamp itself, so the package installs nothing from npm.
+   `npm run build` produces `dist/main.js`, the bundle Headlamp loads. `npm run package` packs
+   that bundle with the repository's `package.json` into `headlamp-crossplane-trace-<version>.tar.gz`
+   and prints its SHA-256. The bundle takes React and Headlamp's library from Headlamp itself, so
+   the package installs nothing from npm. `scripts/checksum.sh` builds the tarball and prints the
+   same checksum on its own.
 
-2. Unpack the tarball into a `headlamp-crossplane-trace` folder inside Headlamp's plugins
-   directory, keeping this layout:
+2. Check the tarball against the checksum published with the release (`sha256sum` on Linux,
+   `shasum -a 256` on macOS):
+
+   ```sh
+   sha256sum headlamp-crossplane-trace-<version>.tar.gz
+   ```
+
+3. Unpack the tarball into Headlamp's plugins directory, so that the plugin's `main.js` and
+   `package.json` sit directly in a folder named `headlamp-crossplane-trace`. Headlamp loads
+   `<plugins>/headlamp-crossplane-trace/main.js`; a plugin whose bundle sits one level deeper, in
+   `dist/main.js`, is skipped without an error.
+
+   ```sh
+   tar -xzf headlamp-crossplane-trace-<version>.tar.gz -C "<plugins directory>"
+   ```
+
+   The toolchain names the unpacked folder after the directory the tarball was built in, so when
+   that name is not `headlamp-crossplane-trace`, rename the folder. The layout to end up with:
 
    ```text
    <plugins directory>/headlamp-crossplane-trace/
    ├── package.json       (the plugin's package.json, which Headlamp reads before the bundle)
-   └── main.js
+   └── main.js            (the bundle, which Headlamp loads)
    ```
 
    Headlamp fetches `main.js` and `package.json` from that folder. The `package.json` declares
@@ -126,7 +161,7 @@ You need Node.js 24 or later, npm, and a Headlamp that loads plugins.
    Windows. To keep the plugin elsewhere, start Headlamp with
    `headlamp --plugins-dir <plugins directory>`.
 
-3. Start Headlamp with the folder in place and connect it to a cluster that runs Crossplane v2.
+4. Restart Headlamp with the folder in place and connect it to a cluster that runs Crossplane v2.
 
    The bundle registers itself while Headlamp loads it. Headlamp evaluates `main.js` as a plain
    browser script, so the sidebar entry, the pages and the map source are registered as soon as
