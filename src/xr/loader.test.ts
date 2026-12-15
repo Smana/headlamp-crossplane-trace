@@ -184,6 +184,36 @@ describe('loadSnapshot', () => {
     expect(snapshot.notices).toEqual([]);
   });
 
+  it('lists the composites of a cluster-scoped kind next to the namespaced ones, and reports a LegacyCluster definition as skipped', async () => {
+    const legacy: K8sObject = {
+      ...xrd('legacy.example.net', 'LegacyGiant', 'legacygiants'),
+      spec: { group: 'legacy.example.net', scope: 'LegacyCluster', names: { kind: 'LegacyGiant', plural: 'legacygiants' }, versions: [{ name: 'v1', served: true, storage: true }] },
+    };
+    const clusterXrd: K8sObject = {
+      ...xrd('fleets.example.dev', 'Fleet', 'fleets'),
+      spec: { group: 'fleets.example.dev', scope: 'Cluster', names: { kind: 'Fleet', plural: 'fleets' }, versions: [{ name: 'v1', served: true, storage: true }] },
+    };
+    const fleet: K8sObject = { apiVersion: 'fleets.example.dev/v1', kind: 'Fleet', metadata: { name: 'demo', uid: 'fleet-uid' } };
+    const reader = fakeReader({
+      [XRD_V1]: [legacy, clusterXrd, xrd('giant.example.net', 'Giant', 'giants')],
+      'giant.example.net/v1/Giant': [GIANT],
+      'fleets.example.dev/v1/Fleet': [fleet],
+      '/v1/Event': [EVENT],
+    });
+
+    const snapshot = await loadSnapshot(reader);
+
+    expect(reader.requests.slice(0, 3)).toEqual([
+      'apiextensions.crossplane.io/v1/CompositeResourceDefinition',
+      'fleets.example.dev/v1/Fleet',
+      'giant.example.net/v1/Giant',
+    ]);
+    expect(snapshot.composites).toEqual([fleet, GIANT]);
+    expect(snapshot.notices).toEqual([
+      'Skipped CompositeResourceDefinition legacygiants.legacy.example.net (scope LegacyCluster, kind LegacyGiant): its composites use the classic claim flow, which is not traced.',
+    ]);
+  });
+
   it('traces a composite down to a failing composed resource with its event', async () => {
     const reader = fakeReader({
       [XRD_V1]: [xrd('giant.example.net', 'Giant', 'giants')],

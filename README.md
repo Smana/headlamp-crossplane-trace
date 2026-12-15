@@ -161,9 +161,9 @@ npm run storybook-build # static Storybook in storybook-static/
 npm run build           # the Headlamp plugin bundle in dist/main.js and its manifest in dist/package.json
 ```
 
-`npm run storybook` starts Storybook on <http://localhost:6006>. Each of the three fixtures below
-has a story for the list, the trace page and the map source, so you can work on the UI without a
-cluster.
+`npm run storybook` starts Storybook on <http://localhost:6006>. The `healthy`, `failing-managed`
+and `missing-ref` fixtures each have a story for the list, the trace page and the map source, so you
+can work on the UI without a cluster.
 
 `npm run build` uses `vite.plugin.config.ts`, a config separate from the one Vitest and Storybook
 load. The bundle takes React from Headlamp's own plugin library and includes nothing else from this
@@ -174,12 +174,21 @@ exercises both.
 
 ### Fixtures
 
-`fixtures/` holds three object sets, each with a `description`, the cluster `objects` and any
-`events`. All three describe the same composite resource with four references:
+`fixtures/` holds four object sets, each with a `description`, the cluster `objects` and any
+`events`. Three describe the same namespaced composite resource, the `App` named `demo-app` in
+namespace `demo`, with four references:
 
 - `healthy.json`: every composed resource is Ready and Synced.
 - `failing-managed.json`: the composed Deployment is not Ready because its image cannot be pulled.
 - `missing-ref.json`: the composite references an HTTPRoute that is missing from the object set.
+- `cluster-xr.json`: a cluster-scoped composite (`ClusterApp`) whose references carry a
+  `namespace`, composing resources in two namespaces and one cluster-scoped resource; the
+  `ConfigMap` it references in `demo-db` is missing from the object set.
+
+Both `Namespaced` and `Cluster` composite kinds are traced through `spec.crossplane.resourceRefs`:
+a composed resource of a namespaced composite is looked up in the composite's namespace, and one of
+a cluster-scoped composite in the `namespace` of its reference. A definition with the
+`LegacyCluster` scope is not traced; the list reports it in a notice.
 
 ### Project layout
 

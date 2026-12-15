@@ -149,6 +149,116 @@ describe('buildTrace', () => {
     });
   });
 
+  describe('fixtures/cluster-xr.json', () => {
+    const ROOT_ID = nodeId('platform.example.io/v1alpha1', 'ClusterApp', '', 'demo-app');
+
+    /** Traces the Cluster composite (`ClusterApp/demo-app`) of the fixture. */
+    function traceClusterFixture(unreadableIds?: ReadonlySet<string>): TraceNode {
+      const fixture = loadFixture('cluster-xr.json');
+      const root = fixture.objects.find((object) => object.kind === 'ClusterApp');
+      if (!root) {
+        throw new Error('cluster-xr.json has no ClusterApp composite resource');
+      }
+      return buildTrace(root, fixture.objects, fixture.events, unreadableIds);
+    }
+
+    it('builds the tree of a cluster-scoped composite, resolving each composed resource in the namespace of its reference', () => {
+      const root = traceClusterFixture();
+
+      expect(root.id).toBe(ROOT_ID);
+      expect(root.namespace).toBe('');
+      expect(root.presence).toBe('present');
+      expect(root.children.map((child) => [child.id, child.presence])).toEqual([
+        [nodeId('v1', 'Namespace', '', 'demo'), 'present'],
+        [nodeId('apps/v1', 'Deployment', 'demo', 'demo-app'), 'present'],
+        [nodeId('v1', 'Service', 'demo', 'demo-app'), 'present'],
+        [nodeId('v1', 'ConfigMap', 'demo-db', 'demo-app'), 'missing'],
+      ]);
+    });
+
+    it('reads a reference without a namespace as cluster-scoped, and does not match a same-named object in another namespace', () => {
+      const root = traceClusterFixture();
+      const namespaceNode = childOf(root, 'Namespace');
+
+      expect(namespaceNode.namespace).toBe('');
+      expect(namespaceNode.object?.metadata.namespace).toBeUndefined();
+      // The object set holds a ConfigMap "demo-app" in namespace "other"; the reference names "demo-db".
+      const configMap = childOf(root, 'ConfigMap');
+      expect(configMap.namespace).toBe('demo-db');
+      expect(configMap.object).toBeUndefined();
+      expect(root.children.filter((child) => child.namespace === 'other')).toEqual([]);
+    });
+
+    it('attaches the events of a composed resource in the namespace of its reference', () => {
+      const root = traceClusterFixture();
+
+      expect(childOf(root, 'Service').events.map((event) => event.reason)).toEqual(['EndpointsNotFound']);
+      expect(root.events).toEqual([]);
+      expect(childOf(root, 'Deployment').events).toEqual([]);
+    });
+
+    it('marks an absent reference as not-readable when its id, in the namespace of the reference, is in unreadableIds', () => {
+      const root = traceClusterFixture(new Set([nodeId('v1', 'ConfigMap', 'demo-db', 'demo-app')]));
+
+      expect(childOf(root, 'ConfigMap').presence).toBe('not-readable');
+      // The same name in the composite's (empty) namespace or in another one is a different resource.
+      expect(traceClusterFixture(new Set([nodeId('v1', 'ConfigMap', '', 'demo-app')])).children[3].presence).toBe('missing');
+    });
+
+    it('does not mutate its arguments', () => {
+      const fixture = loadFixture('cluster-xr.json');
+      const snapshot = JSON.stringify(fixture);
+      const root = fixture.objects[0];
+
+      buildTrace(root, fixture.objects, fixture.events, new Set());
+
+      expect(JSON.stringify(fixture)).toBe(snapshot);
+    });
+  });
+
+  describe('namespaced composites', () => {
+    const app: K8sObject = {
+      apiVersion: 'platform.example.io/v1alpha1',
+      kind: 'App',
+      metadata: { name: 'demo-app', namespace: 'demo', uid: 'app-uid' },
+      spec: {
+        crossplane: {
+          resourceRefs: [
+            { apiVersion: 'v1', kind: 'Service', name: 'demo-app' },
+            { apiVersion: 'v1', kind: 'ConfigMap', name: 'demo-app' },
+          ],
+        },
+      },
+    };
+    const service: K8sObject = { apiVersion: 'v1', kind: 'Service', metadata: { name: 'demo-app', namespace: 'demo' } };
+    // Same name, another namespace: not the composite's composed resource.
+    const stranger: K8sObject = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'demo-app', namespace: 'other' } };
+
+    it('resolves the composed resources of a namespaced composite in its own namespace', () => {
+      const root = buildTrace(app, [service, stranger]);
+
+      expect(root.namespace).toBe('demo');
+      expect(root.children.map((child) => [child.id, child.presence])).toEqual([
+        [nodeId('v1', 'Service', 'demo', 'demo-app'), 'present'],
+        [nodeId('v1', 'ConfigMap', 'demo', 'demo-app'), 'missing'],
+      ]);
+      expect(childOf(root, 'Service').object?.metadata.namespace).toBe('demo');
+    });
+
+    it('reads a reference of a namespaced composite that names a namespace there', () => {
+      const elsewhere: K8sObject = {
+        ...app,
+        spec: { crossplane: { resourceRefs: [{ apiVersion: 'v1', kind: 'ConfigMap', name: 'demo-app', namespace: 'other' }] } },
+      };
+
+      const root = buildTrace(elsewhere, [service, stranger]);
+
+      expect(root.children.map((child) => [child.id, child.presence])).toEqual([
+        [nodeId('v1', 'ConfigMap', 'other', 'demo-app'), 'present'],
+      ]);
+    });
+  });
+
   describe('owner references', () => {
     const APP_UID = 'app-uid';
     const DEPLOYMENT_UID = 'deployment-uid';

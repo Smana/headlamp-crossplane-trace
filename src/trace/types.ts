@@ -35,7 +35,11 @@ export interface ResourceRef {
   apiVersion: string;
   kind: string;
   name: string;
-  /** Absent on `spec.crossplane.resourceRefs`; composed resources are looked up in the composite's namespace. */
+  /**
+   * The namespace of the referenced object. A `Cluster` composite names it on
+   * every `spec.crossplane.resourceRefs` entry; a `Namespaced` composite
+   * leaves it out, and its composed resources are looked up in its own namespace.
+   */
   namespace?: string;
 }
 

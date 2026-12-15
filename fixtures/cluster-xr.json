@@ -1,0 +1,87 @@
+{
+  "description": "Crossplane v2 Cluster-scoped composite composing namespaced resources through ref.namespace and one cluster-scoped resource; the ConfigMap in demo-db is missing.",
+  "objects": [
+    {
+      "apiVersion": "platform.example.io/v1alpha1",
+      "kind": "ClusterApp",
+      "metadata": {
+        "name": "demo-app",
+        "uid": "cluster-app-uid",
+        "labels": { "crossplane.io/composite": "demo-app" }
+      },
+      "spec": {
+        "crossplane": {
+          "resourceRefs": [
+            { "apiVersion": "v1", "kind": "Namespace", "name": "demo" },
+            { "apiVersion": "apps/v1", "kind": "Deployment", "name": "demo-app", "namespace": "demo" },
+            { "apiVersion": "v1", "kind": "Service", "name": "demo-app", "namespace": "demo" },
+            { "apiVersion": "v1", "kind": "ConfigMap", "name": "demo-app", "namespace": "demo-db" }
+          ]
+        }
+      },
+      "status": {
+        "conditions": [
+          { "type": "Synced", "status": "True", "reason": "ReconcileSuccess", "observedGeneration": 1 },
+          { "type": "Ready", "status": "False", "reason": "Creating", "observedGeneration": 1, "message": "Unready resources: configmap" }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": { "name": "demo", "uid": "ns-demo-uid", "labels": { "crossplane.io/composite": "demo-app" } }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "deployment-uid",
+        "labels": { "crossplane.io/composite": "demo-app" },
+        "ownerReferences": [
+          {
+            "apiVersion": "platform.example.io/v1alpha1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "ClusterApp",
+            "name": "demo-app",
+            "uid": "cluster-app-uid"
+          }
+        ]
+      },
+      "status": {
+        "conditions": [
+          { "type": "Available", "status": "True", "reason": "MinimumReplicasAvailable", "lastTransitionTime": "2026-12-10T13:15:54Z" }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "service-uid",
+        "labels": { "crossplane.io/composite": "demo-app" }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": { "name": "demo-app", "namespace": "other" }
+    }
+  ],
+  "events": [
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "metadata": { "name": "demo-app.1779b0", "namespace": "demo" },
+      "involvedObject": { "apiVersion": "v1", "kind": "Service", "name": "demo-app", "namespace": "demo" },
+      "type": "Warning",
+      "reason": "EndpointsNotFound",
+      "message": "No endpoints found for service demo-app",
+      "count": 3
+    }
+  ]
+}

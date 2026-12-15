@@ -14,14 +14,33 @@ function objectId(object: K8sObject): string {
   return nodeId(object.apiVersion, object.kind, object.metadata.namespace ?? '', object.metadata.name);
 }
 
+/**
+ * The namespace of a composed resource named by a `spec.crossplane.resourceRefs`
+ * entry of the object in `namespace` (`''` for a cluster-scoped one).
+ *
+ * A `Cluster` composite has no namespace, and names the namespace of each
+ * composed resource in `ref.namespace`; a composed resource of such a
+ * reference without a `namespace` is cluster-scoped. A `Namespaced` composite
+ * composes resources in its own namespace, where its references carry no
+ * `namespace`; a reference that names one is read there.
+ */
+function refNamespace(ref: ResourceRef, namespace: string): string {
+  return ref.namespace ?? namespace;
+}
+
 function resourceRefId(ref: ResourceRef, namespace: string): string {
-  return nodeId(ref.apiVersion, ref.kind, ref.namespace ?? namespace, ref.name);
+  return nodeId(ref.apiVersion, ref.kind, refNamespace(ref, namespace), ref.name);
 }
 
 /**
- * Builds the trace tree of a Crossplane v2 composite resource.
+ * Builds the trace tree of a Crossplane v2 composite resource, `Namespaced`
+ * or `Cluster` scoped.
  *
- * Children of a node are, in this order and without duplicates:
+ * The root's composed resources are resolved through
+ * `spec.crossplane.resourceRefs`: in the root's namespace for a `Namespaced`
+ * composite, and in the `namespace` of each reference for a `Cluster` one
+ * (`refNamespace`). Children of a node are, in this order and without
+ * duplicates:
  * - every object listed in the node's `spec.crossplane.resourceRefs`, and
  * - every object in `objects` whose `metadata.ownerReferences` points at the node's `uid`.
  *
@@ -132,16 +151,16 @@ function placeholderFor(
   events: K8sEvent[],
   unreadableIds: ReadonlySet<string>
 ): TraceNode {
-  const refNamespace = ref.namespace ?? namespace;
   const presence: TraceNodePresence = unreadableIds.has(id) ? 'not-readable' : 'missing';
+  const resolvedNamespace = refNamespace(ref, namespace);
   return {
     id,
     apiVersion: ref.apiVersion,
     kind: ref.kind,
     name: ref.name,
-    namespace: refNamespace,
+    namespace: resolvedNamespace,
     presence,
-    events: eventsFor({ kind: ref.kind, name: ref.name, namespace: refNamespace }, events),
+    events: eventsFor({ kind: ref.kind, name: ref.name, namespace: resolvedNamespace }, events),
     children: [],
   };
 }
