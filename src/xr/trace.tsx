@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Alert, Box, Button, Chip, Link, Paper, Typography } from '@mui/material';
+import { alpha, useTheme, type Theme } from '@mui/material/styles';
 import { MapGraphOverview } from '../map/overview';
 import { buildMapGraph } from '../map/source';
-import { isFailingStatus, type NodeStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
+import { isFailingStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
+import type { NodeStatus } from '../trace/status';
 import type { K8sEvent } from '../trace/types';
-import { StatusBadge } from '../ui/StatusBadge';
-import { baseStyle, cardShadow, fontSans, hairline, ink, monoStyle, outerCardStyle, radius, statusColors, surface } from '../ui/theme';
+import { StatusBadge, statusInk } from '../ui/StatusBadge';
+import { fontMono, fontSans } from '../ui/theme';
 import {
   clusterPath,
   describeError,
@@ -16,6 +19,7 @@ import {
   type HeadlampRouter,
 } from './headlamp';
 import { ConditionChip, MonoBadge, ViewStyles } from './list';
+import { formatTraceCommand, resourceDetailRoute, sortEventsNewestFirst } from './trace-helpers';
 import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './trace-loader';
 
 /**
@@ -27,6 +31,9 @@ import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './tr
  * hands to Headlamp's map, so the shape of the trace is visible at a glance.
  * `TracePage` is the live wrapper for Headlamp: it reads the composite
  * resource and its composed resources, rolls them up and renders `TraceView`.
+ *
+ * Every colour of `TraceView` comes from Headlamp's MUI theme, so the page
+ * reads in light and dark mode alike; no colour is spelled in this file.
  */
 
 export interface TraceViewProps {
@@ -36,6 +43,13 @@ export interface TraceViewProps {
   notices?: readonly string[];
   /** Called when the user asks to go back to the composite resource list. */
   onBack?: () => void;
+  /** Called when the user asks for the trace again. The header shows a Refresh button only when given. */
+  onRefresh?: () => void;
+  /**
+   * Where the name of a node leads: Headlamp's detail page of the resource,
+   * outside any cluster, by default. The live page adds Headlamp's `/c/<cluster>`.
+   */
+  nodeHref?: (node: RolledUpNode) => string;
 }
 
 /** The props the entrypoint passes to the trace page for the route component it registered. */
@@ -51,7 +65,23 @@ export interface TracePageProps {
   match?: { params: Record<string, string> };
 }
 
-export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
+/** Headlamp's route to the detail page of a node's resource. */
+function detailRouteOf(node: RolledUpNode): string {
+  return resourceDetailRoute({
+    apiVersion: node.apiVersion,
+    kind: node.kind,
+    name: node.name,
+    ...(node.namespace === '' ? {} : { namespace: node.namespace }),
+  });
+}
+
+/** What became of the Copy button's last click. */
+type CopyState = 'idle' | 'copied' | 'unavailable';
+
+/** How long the Copy button says it copied before it offers to copy again. */
+const COPIED_MS = 2000;
+
+export function TraceView({ trace, notices = [], onBack, onRefresh, nodeHref = detailRouteOf }: TraceViewProps) {
   const { root } = trace;
   // The root cause comes from the nine-state status of the root: what the callout explains is also what the tree highlights.
   const rootCause = root.rootCause;
@@ -60,106 +90,186 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
   const graph = useMemo(() => buildMapGraph([trace]), [trace]);
   // Only the nodes the user toggled are in here; every other node is open while it is the root or on the root cause path.
   const [toggled, setToggled] = useState<Readonly<Record<string, boolean>>>({});
+  // The CLI command that reproduces this trace, for the Copy button to write to the clipboard.
+  const command = formatTraceCommand(rootRef(root));
+  const [copyState, setCopyState] = useState<CopyState>('idle');
 
   return (
-    <div style={styles.view}>
+    <Box component="section" sx={styles.view}>
       <ViewStyles />
-      <header style={styles.header}>
+      <Box component="header" sx={styles.header}>
         {onBack && (
-          <button type="button" className="xpt-button" aria-label="Back to composite resources" style={styles.back} onClick={onBack}>
-            <Chevron direction="left" />
+          <Button
+            size="small"
+            color="inherit"
+            aria-label="Back to composite resources"
+            startIcon={<Chevron direction="left" />}
+            onClick={onBack}
+            sx={styles.back}
+          >
             Composite Resources
-          </button>
+          </Button>
         )}
-        <div style={styles.headingRow}>
-          <div>
-            <h2 style={styles.title}>
+        <Box sx={styles.headingRow}>
+          <Box>
+            <Typography component="h2" variant="h6" sx={styles.title}>
               {root.kind}/{root.name}
-            </h2>
-            <p style={styles.subtitle}>
-              <span style={styles.apiVersion}>
-                {root.apiVersion} · namespace {root.namespace}
-              </span>
-            </p>
-          </div>
-          <StatusBadge status={trace.status} />
-        </div>
-      </header>
+            </Typography>
+            <Typography component="p" variant="body2" sx={styles.subtitle}>
+              {root.namespace === '' ? (
+                <>
+                  {' · '}
+                  <Chip component="span" size="small" label="Cluster" title="A cluster-scoped composite resource" sx={styles.scopeChip} />
+                </>
+              ) : (
+                <Box component="span" sx={styles.apiVersion}>
+                  {root.apiVersion} · namespace {root.namespace}
+                </Box>
+              )}
+            </Typography>
+          </Box>
+          <Box sx={styles.actions}>
+            <StatusBadge status={root.nodeStatus} stale={root.stale} />
+            <CopyCommandButton command={command} state={copyState} onState={setCopyState} />
+            {onRefresh && (
+              <Button size="small" color="inherit" onClick={onRefresh}>
+                Refresh
+              </Button>
+            )}
+          </Box>
+        </Box>
+        <Box sx={styles.commandBar}>
+          <Box component="code" sx={styles.command}>
+            {command}
+          </Box>
+          <Typography component="span" role="status" aria-label="Copy status" sx={styles.copyStatus}>
+            {copyState === 'copied' && 'Copied to the clipboard.'}
+            {copyState === 'unavailable' && 'The clipboard is not available: select the command and copy it.'}
+          </Typography>
+        </Box>
+      </Box>
 
       {rootCause ? (
-        <section role="alert" aria-label="Root cause" style={calloutStyle(rootCause.status)}>
-          <div style={styles.calloutHead}>
-            <StatusBadge status={rootCause.status} />
-            <span style={styles.calloutLabel}>Root cause</span>
-          </div>
-          <p style={styles.calloutText}>
+        <Alert component="section" severity={calloutSeverity(rootCause.nodeStatus)} role="alert" aria-label="Root cause" sx={styles.callout}>
+          <Box sx={styles.calloutHead}>
+            <StatusBadge status={rootCause.nodeStatus} />
+            <Typography component="span" variant="overline" sx={styles.calloutLabel}>
+              Root cause
+            </Typography>
+          </Box>
+          <Typography component="p" sx={styles.calloutText}>
             <strong>Not Ready.</strong> The deepest resource that is not ready is{' '}
             <strong>
               {rootCause.kind}/{rootCause.name}
             </strong>{' '}
             in namespace <strong>{rootCause.namespace === '' ? '(cluster-scoped)' : rootCause.namespace}</strong>.
-          </p>
-          {(rootCause.reason !== undefined || rootCause.message !== undefined) && (
-            <code style={styles.codeBox}>
-              {rootCause.reason}
-              {rootCause.reason !== undefined && rootCause.message !== undefined ? ': ' : ''}
-              {rootCause.message}
-            </code>
-          )}
-        </section>
+          </Typography>
+          <ReasonAndMessage reason={rootCause.reason} message={rootCause.message} />
+        </Alert>
       ) : root.nodeStatus === 'Ready' ? (
-        <section role="status" aria-label="Composite resource status" style={calloutStyle('ready')}>
-          <div style={styles.calloutHead}>
+        <Alert component="section" severity="success" role="status" aria-label="Composite resource status" sx={styles.callout}>
+          <Box sx={styles.calloutHead}>
             <StatusBadge status="ready" />
-          </div>
-          <p style={styles.calloutText}>
+          </Box>
+          <Typography component="p" sx={styles.calloutText}>
             <strong>Ready.</strong> The composite resource {root.kind}/{root.name} and every resource below it are ready.
-          </p>
-        </section>
+          </Typography>
+        </Alert>
       ) : (
         // Not Ready, but nothing below needs attention yet: say which of the states that are not callouts the root is in.
-        <section role="status" aria-label="Composite resource status" style={calloutStyle('unknown')}>
-          <div style={styles.calloutHead}>
+        <Alert component="section" severity="info" role="status" aria-label="Composite resource status" sx={styles.callout}>
+          <Box sx={styles.calloutHead}>
             <StatusBadge status="unknown" label={root.nodeStatus.toLowerCase()} />
-          </div>
-          <p style={styles.calloutText}>{pendingCallout(root)}</p>
-          {(root.reason !== undefined || root.message !== undefined) && (
-            <code style={styles.codeBox}>
-              {root.reason}
-              {root.reason !== undefined && root.message !== undefined ? ': ' : ''}
-              {root.message}
-            </code>
-          )}
-        </section>
+          </Box>
+          <Typography component="p" sx={styles.calloutText}>
+            {pendingCallout(root)}
+          </Typography>
+          <ReasonAndMessage reason={root.reason} message={root.message} />
+        </Alert>
       )}
 
-      {notices.length > 0 && (
-        <div role="status" style={styles.notices}>
-          {notices.map((notice) => (
-            <p key={notice} style={styles.notice}>
-              {notice}
-            </p>
-          ))}
-        </div>
-      )}
+      {notices.length > 0 &&
+        notices.map((notice) => (
+          <Alert key={notice} severity="info" role="status" sx={styles.notice}>
+            {notice}
+          </Alert>
+        ))}
 
-      <div style={styles.topology}>
+      <Box sx={styles.topology}>
         <MapGraphOverview graph={graph} />
-      </div>
+      </Box>
 
-      <ul style={styles.tree} aria-label={`Trace of ${root.kind} ${root.name}`}>
+      <Box component="ul" sx={styles.tree} aria-label={`Trace of ${root.kind} ${root.name}`}>
         <TraceNodeItem
           node={root}
           root
           defaultOpen
           rootCausePath={rootCausePath}
           rootCauseId={rootCause?.nodeId ?? null}
-          guide={rootCause ? GUIDE_HIGHLIGHT[rootCause.status] : null}
+          rootCauseStatus={rootCause?.nodeStatus ?? null}
           toggled={toggled}
           onToggle={setToggled}
+          nodeHref={nodeHref}
         />
-      </ul>
-    </div>
+      </Box>
+    </Box>
+  );
+}
+
+/** The composite resource as the CLI names it: a `Cluster` composite without a namespace. */
+function rootRef(root: RolledUpNode) {
+  return { kind: root.kind, name: root.name, ...(root.namespace === '' ? {} : { namespace: root.namespace }) };
+}
+
+/**
+ * The button that writes the trace's CLI command to the clipboard, and says
+ * what became of it. A clipboard that refuses, as a page on plain HTTP does,
+ * is reported next to the command, which stays selected for a manual copy.
+ */
+function CopyCommandButton({ command, state, onState }: { command: string; state: CopyState; onState: (state: CopyState) => void }) {
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    if (state !== 'copied') {
+      return;
+    }
+    timer.current = setTimeout(() => onState('idle'), COPIED_MS);
+    return () => clearTimeout(timer.current);
+  }, [state, onState]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      onState('copied');
+    } catch {
+      onState('unavailable');
+    }
+  };
+
+  return (
+    <Button
+      size="small"
+      color="inherit"
+      aria-label={`Copy the command: ${command}`}
+      title={`Copy to the clipboard: ${command}`}
+      onClick={() => void copy()}
+    >
+      {state === 'copied' ? 'Copied' : 'Copy CLI'}
+    </Button>
+  );
+}
+
+/** The reason and message of a node on a line of their own, when it has either. */
+function ReasonAndMessage({ reason, message }: { reason: string | undefined; message: string | undefined }) {
+  if (reason === undefined && message === undefined) {
+    return null;
+  }
+  return (
+    <Box component="code" sx={styles.codeBox}>
+      {reason}
+      {reason !== undefined && message !== undefined ? ': ' : ''}
+      {message}
+    </Box>
   );
 }
 
@@ -171,82 +281,136 @@ interface TraceNodeItemProps {
   defaultOpen: boolean;
   rootCausePath: ReadonlySet<string>;
   rootCauseId: string | null;
-  /** The colour of the guide lines along the root cause path; null when the trace has no root cause. */
-  guide: string | null;
+  /** The nine-state status that makes the root cause the root cause; null when the trace has none. It colours the guide lines along the path. */
+  rootCauseStatus: NodeStatus | null;
   toggled: Readonly<Record<string, boolean>>;
   onToggle: (update: (previous: Readonly<Record<string, boolean>>) => Readonly<Record<string, boolean>>) => void;
+  nodeHref: (node: RolledUpNode) => string;
 }
 
-/** One node of the tree: its card, why it is not ready, its Warning events and, when open, its children. */
-function TraceNodeItem({ node, root = false, defaultOpen, rootCausePath, rootCauseId, guide, toggled, onToggle }: TraceNodeItemProps) {
+/** One node of the tree: its card, why it is not ready, its events and, when open, its children. */
+function TraceNodeItem({
+  node,
+  root = false,
+  defaultOpen,
+  rootCausePath,
+  rootCauseId,
+  rootCauseStatus,
+  toggled,
+  onToggle,
+  nodeHref,
+}: TraceNodeItemProps) {
+  const theme = useTheme();
   const isLeaf = node.children.length === 0;
   const expanded = toggled[node.id] ?? defaultOpen;
-  const warnings = node.events.filter((event) => event.type === 'Warning');
+  // Every event of the node, Normal and Warning alike, the most recent first.
+  const events = useMemo(() => sortEventsNewestFirst(node.events), [node.events]);
   const isRootCause = node.id === rootCauseId;
   const onRootCausePath = rootCausePath.has(node.id);
-  const connector: CSSProperties = { ...styles.connector, background: onRootCausePath && guide ? guide : GUIDE };
-  const children: CSSProperties = { ...styles.children, borderLeftColor: onRootCausePath && guide ? guide : GUIDE };
-  // The node's own reason and message are shown by the Warning event callout when an event carries the same text.
-  const shownByEvent = warnings.some(
-    (event) => (event.reason ?? 'Warning') === node.reason && (event.message ?? event.reason) === node.message
+  // The guide lines along the root cause path take the colour of the root cause's status; every other line is the theme's divider.
+  const guide = onRootCausePath && rootCauseStatus ? statusInk(theme, rootCauseStatus) : theme.palette.divider;
+  const connector = { ...styles.connector, backgroundColor: guide };
+  const children = { ...styles.children, borderLeftColor: guide };
+  // The node's own reason and message are shown by an event callout when an event carries the same text.
+  const shownByEvent = node.events.some(
+    (event) => (event.reason ?? event.type ?? 'Warning') === node.reason && (event.message ?? event.reason) === node.message
   );
   const detail =
     isFailingStatus(node.ownStatus) && !shownByEvent && (node.reason !== undefined || node.message !== undefined)
       ? `${node.reason ?? ''}${node.reason !== undefined && node.message !== undefined ? ': ' : ''}${node.message ?? ''}`
       : null;
+  const ink = statusInk(theme, node.nodeStatus);
+  const name = `${node.kind}/${node.name}`;
 
   return (
-    <li style={styles.item} data-node-id={node.id} data-status={node.status}>
-      {!root && <span aria-hidden="true" style={connector} />}
-      <div style={styles.itemBody}>
-        <div className="xpt-node-card" style={{ ...styles.nodeCard, ...(isRootCause ? rootCauseCard(node.status) : undefined) }}>
-          <div style={styles.nodeRow}>
+    <Box component="li" sx={styles.item} data-node-id={node.id} data-status={node.nodeStatus}>
+      {!root && <Box aria-hidden="true" sx={connector} />}
+      <Box sx={styles.itemBody}>
+        {/* The root cause's card takes a tint and a border in its status colour; its badges keep their own. */}
+        <Paper
+          variant="outlined"
+          className="xpt-node-card"
+          sx={{
+            ...styles.nodeCard,
+            ...(isRootCause
+              ? {
+                  borderColor: alpha(ink, 0.6),
+                  backgroundColor: alpha(ink, theme.palette.mode === 'dark' ? 0.16 : 0.08),
+                }
+              : {}),
+          }}
+        >
+          <Box sx={styles.nodeRow}>
             {isLeaf ? (
-              <span style={styles.toggleSpacer} aria-hidden="true" />
+              <Box aria-hidden="true" sx={styles.toggleSpacer} />
             ) : (
-              <button
-                type="button"
-                className="xpt-button"
-                style={styles.toggle}
+              <Button
+                size="small"
+                color="inherit"
+                sx={styles.toggle}
                 aria-expanded={expanded}
                 aria-label={`${expanded ? 'Collapse' : 'Expand'} ${node.kind} ${node.name}`}
                 onClick={() => onToggle((previous) => ({ ...previous, [node.id]: !(previous[node.id] ?? defaultOpen) }))}
               >
                 <Chevron direction={expanded ? 'down' : 'right'} />
-              </button>
+              </Button>
             )}
-            <strong style={styles.name}>
-              {node.kind}/{node.name}
-            </strong>
-            {node.namespace !== '' && <MonoBadge muted>namespace {node.namespace}</MonoBadge>}
-            <StatusBadge status={node.status} />
-            {node.status !== node.ownStatus && (
-              <span
-                style={styles.own}
-                title="The status of this resource's own object; the badge is rolled up from its children"
-              >
-                own: {node.ownStatus}
-              </span>
+            <Box component="strong" sx={styles.name}>
+              {/* A real link, so the browser's own open in a new tab and open in a new window work on it. */}
+              {node.presence === 'present' ? (
+                <Link href={nodeHref(node)} aria-label={`Open ${node.kind} ${node.name} in Headlamp`} sx={styles.nameLink}>
+                  {name}
+                </Link>
+              ) : (
+                name
+              )}
+            </Box>
+            {node.namespace === '' ? (
+              <Chip component="span" size="small" label="Cluster" title="A cluster-scoped resource" sx={styles.scopeChip} />
+            ) : (
+              <MonoBadge muted>namespace {node.namespace}</MonoBadge>
+            )}
+            <StatusBadge status={node.nodeStatus} stale={node.stale} />
+            {node.nodeStatus !== node.ownNodeStatus && (
+              <Box component="span" sx={styles.own} title="The status of this resource's own object; the badge is rolled up from its children">
+                own: {node.ownNodeStatus}
+              </Box>
             )}
             <ConditionChip name="Ready" status={node.ready} />
             <ConditionChip name="Synced" status={node.synced} />
             {isRootCause && (
-              <span style={{ ...styles.rootCause, background: statusColors[node.status].accent }}>
-                Root cause
-              </span>
+              <Chip
+                component="span"
+                size="small"
+                label="Root cause"
+                sx={{
+                  fontFamily: fontSans,
+                  fontWeight: 600,
+                  fontSize: 11,
+                  letterSpacing: '0.04em',
+                  textTransform: 'uppercase',
+                  color: ink,
+                  backgroundColor: alpha(ink, theme.palette.mode === 'dark' ? 0.2 : 0.14),
+                  borderColor: alpha(ink, 0.45),
+                }}
+              />
             )}
-          </div>
-          {detail !== null && <code style={styles.codeBox}>{detail}</code>}
-          {warnings.length > 0 && (
-            <ul style={styles.events} aria-label={`Warning events of ${node.kind} ${node.name}`}>
-              {warnings.map((event, index) => (
-                <WarningEvent key={`${event.metadata.name ?? 'event'}-${index}`} event={event} />
-              ))}
-            </ul>
+          </Box>
+          {detail !== null && (
+            <Box component="code" sx={styles.codeBox}>
+              {detail}
+            </Box>
           )}
-        </div>
+          {events.length > 0 && (
+            <Box component="ul" sx={styles.events} aria-label={`Events of ${node.kind} ${node.name}`}>
+              {events.map((event, index) => (
+                <EventItem key={`${event.metadata.name ?? 'event'}-${index}`} event={event} />
+              ))}
+            </Box>
+          )}
+        </Paper>
         {expanded && node.children.length > 0 && (
-          <ul style={children}>
+          <Box component="ul" sx={children}>
             {node.children.map((child) => (
               <TraceNodeItem
                 key={child.id}
@@ -254,26 +418,29 @@ function TraceNodeItem({ node, root = false, defaultOpen, rootCausePath, rootCau
                 defaultOpen={rootCausePath.has(child.id)}
                 rootCausePath={rootCausePath}
                 rootCauseId={rootCauseId}
-                guide={guide}
+                rootCauseStatus={rootCauseStatus}
                 toggled={toggled}
                 onToggle={onToggle}
+                nodeHref={nodeHref}
               />
             ))}
-          </ul>
+          </Box>
         )}
-      </div>
-    </li>
+      </Box>
+    </Box>
   );
 }
 
-function WarningEvent({ event }: { event: K8sEvent }) {
+/** One event of a node: its type as a chip, then its reason, message and, when it repeated, how many times. */
+function EventItem({ event }: { event: K8sEvent }) {
+  const type = event.type ?? 'Normal';
   return (
-    <li style={styles.event}>
-      <strong>Warning</strong>
-      {event.reason && <span style={styles.eventReason}> {event.reason}</span>}
+    <Box component="li" sx={styles.event}>
+      <Chip component="span" size="small" variant="outlined" label={type} color={type === 'Warning' ? 'warning' : 'default'} sx={styles.eventType} />
+      {event.reason && <Box component="span" sx={styles.eventReason}>{event.reason}</Box>}
       {event.message && <span>: {event.message}</span>}
-      {event.count !== undefined && event.count > 1 && <span style={styles.count}> ×{event.count}</span>}
-    </li>
+      {event.count !== undefined && event.count > 1 && <span> ×{event.count}</span>}
+    </Box>
   );
 }
 
@@ -332,36 +499,21 @@ function pendingCallout(root: RolledUpNode): ReactElement {
   }
 }
 
-/** The callout at the top of the page: a white card with a 4px accent bar in the colour of the status it explains. */
-function calloutStyle(status: NodeStatus): CSSProperties {
-  return { ...styles.callout, borderLeftColor: statusColors[status].accent };
+/** The severity of MUI's `Alert` that explains a status: its icon and tint, while the badge beside it names the status itself. */
+function calloutSeverity(status: NodeStatus): 'error' | 'warning' | 'info' | 'success' {
+  switch (status) {
+    case 'Failing':
+      return 'error';
+    case 'Missing':
+    case 'Forbidden':
+    case 'Stuck':
+      return 'warning';
+    case 'Ready':
+      return 'success';
+    default:
+      return 'info';
+  }
 }
-
-/** The tree card of the root cause: a semantic border on a tint light enough for its badges to keep their own. */
-function rootCauseCard(status: NodeStatus): CSSProperties {
-  return { borderColor: statusColors[status].border, background: ROOT_CAUSE_TINT[status] };
-}
-
-/** The tree guide line between two nodes. */
-const GUIDE = '#cbd5e1';
-
-/** The guide line along the root cause path, in a rose, amber or violet lighter than the accent bar of the callout. */
-const GUIDE_HIGHLIGHT: Record<NodeStatus, string> = {
-  failing: '#fb7185',
-  missing: '#fbbf24',
-  'not-readable': '#a78bfa',
-  unknown: '#94a3b8',
-  ready: '#86efac',
-};
-
-/** The background of the root-cause card: softer than the `bg` of its status, which its badge uses. */
-const ROOT_CAUSE_TINT: Record<NodeStatus, string> = {
-  failing: '#fff7f7',
-  missing: '#fffcf5',
-  'not-readable': '#faf8ff',
-  unknown: '#fafafa',
-  ready: '#f7fffa',
-};
 
 /** The live trace page: reads the route, loads the trace through Headlamp and renders `TraceView`. */
 export function TracePage({ lib, match }: TracePageProps) {
@@ -374,9 +526,9 @@ export function TracePage({ lib, match }: TracePageProps) {
 
   if (!target) {
     return (
-      <p role="status" style={styles.message}>
+      <Typography component="p" role="status" sx={styles.message}>
         Crossplane Trace: open a composite resource in the list to see its trace.
-      </p>
+      </Typography>
     );
   }
   return <LoadingTracePage key={traceKey(target)} reader={reader} target={target} lib={lib} />;
@@ -419,9 +571,9 @@ function LoadingTracePage({ reader, target, lib }: LoadingTracePageProps) {
 
   if (!loaded) {
     return (
-      <p role="status" style={styles.message}>
+      <Typography component="p" role="status" sx={styles.message}>
         Loading the trace of {target.kind} {target.name}…
-      </p>
+      </Typography>
     );
   }
   return <TraceResult loaded={loaded} lib={lib} />;
@@ -440,75 +592,67 @@ export function TraceResult({ loaded, lib }: { loaded: LoadedTrace; lib?: Headla
   const { target } = loaded;
   const apiVersion = target.group === '' ? target.version : `${target.group}/${target.version}`;
   return (
-    <p role="alert" style={{ ...styles.message, color: statusColors.failing.text }}>
+    <Alert severity="error" role="alert" sx={styles.message}>
       {loaded.state === 'not-found'
         ? `${target.kind} ${target.name} was not found in namespace ${target.namespace} (${apiVersion}).`
         : loaded.message}
-    </p>
+    </Alert>
   );
 }
 
-/** The trace view with its back button wired to Headlamp's router. Rendered only inside Headlamp, where the router exists. */
+/** The trace view with its back button wired to Headlamp's router, and its nodes linking to their pages in the cluster the page is open on. Rendered only inside Headlamp, where the router exists. */
 function NavigatingTraceView({ trace, notices, lib }: { trace: TraceRollup; notices: string[]; lib: HeadlampPluginLib & { ReactRouter: HeadlampRouter } }) {
   const history = lib.ReactRouter.useHistory();
-  return <TraceView trace={trace} notices={notices} onBack={() => history.push(clusterPath(lib, LIST_PATH))} />;
+  return (
+    <TraceView
+      trace={trace}
+      notices={notices}
+      onBack={() => history.push(clusterPath(lib, LIST_PATH))}
+      nodeHref={(node) => clusterPath(lib, detailRouteOf(node))}
+    />
+  );
 }
 
 /** Where a node card's toggle sits from the left of the card, in CSS pixels: its 1px border, 8px of padding and half of its 22px width. */
 const TOGGLE_CENTRE = 20;
 
-const styles: Record<string, CSSProperties> = {
-  view: { ...baseStyle, ...outerCardStyle, padding: 20, fontSize: 14, maxWidth: 1100 },
+const styles = {
+  view: { fontFamily: fontSans, fontVariantNumeric: 'tabular-nums', color: 'text.primary', fontSize: 14, p: '20px', maxWidth: 1100 },
   // A message of the page that stands alone, outside the view's card.
-  message: { ...baseStyle, padding: 12 },
+  message: { fontFamily: fontSans, p: 12 },
   header: { margin: '0 0 16px' },
-  back: {
-    fontFamily: fontSans,
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 4,
-    padding: '4px 10px 4px 6px',
-    borderRadius: radius.pill,
-    border: `1px solid ${hairline}`,
-    background: surface,
-    color: ink.muted,
-    fontSize: 13,
-    fontWeight: 600,
-    lineHeight: '18px',
-    cursor: 'pointer',
-    marginBottom: 12,
-  },
+  back: { fontFamily: fontSans, fontWeight: 600, borderRadius: 9999, marginBottom: 12 },
   headingRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px 16px' },
   title: { margin: 0, fontSize: 22, fontWeight: 650, lineHeight: 1.25, letterSpacing: '-0.02em', textWrap: 'balance' },
   subtitle: { margin: '4px 0 0' },
-  apiVersion: { ...monoStyle, fontSize: 12, color: ink.muted },
-  callout: {
-    background: surface,
-    border: `1px solid ${hairline}`,
-    borderLeftWidth: 4,
-    borderRadius: radius.outer,
-    padding: '12px 16px',
-    marginBottom: 12,
-  },
+  apiVersion: { fontFamily: fontMono, fontSize: 12, color: 'text.secondary' },
+  scopeChip: { fontFamily: fontMono, fontSize: 11, fontWeight: 600, height: 20, '& .MuiChip-label': { px: 1 } },
+  // The status of the composite, and what the user can do about it: copy the CLI command, ask again.
+  actions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.75 },
+  // The CLI command that reproduces the trace, to select and copy when the clipboard refuses.
+  commandBar: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 12px', marginTop: 8 },
+  command: { fontFamily: fontMono, fontSize: 12, color: 'text.secondary', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  copyStatus: { margin: 0, fontSize: 12, color: 'text.secondary' },
+  callout: { marginBottom: 12, alignItems: 'flex-start', '& .MuiAlert-message': { width: '100%' } },
   calloutHead: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px', marginBottom: 6 },
   // The tracked label that names the callout, next to its badge.
-  calloutLabel: { color: ink.muted, fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase' },
+  calloutLabel: { color: 'text.secondary', fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', lineHeight: '16px' },
   calloutText: { margin: 0 },
   codeBox: {
-    ...monoStyle,
+    fontFamily: fontMono,
     display: 'block',
     margin: '8px 0 0',
     padding: '6px 10px',
-    border: `1px solid ${hairline}`,
-    borderRadius: 6,
-    background: '#f8fafc',
+    border: '1px solid',
+    borderColor: 'divider',
+    borderRadius: 1,
+    backgroundColor: (theme: Theme) => alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.1 : 0.04),
     fontSize: 12,
     lineHeight: '18px',
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
-  notices: { border: `1px solid ${statusColors.missing.border}`, borderRadius: radius.inner, background: statusColors.missing.bg, color: statusColors.missing.text, padding: '4px 12px', marginBottom: 12 },
-  notice: { margin: '4px 0' },
+  notice: { marginBottom: 12 },
   // The topology diagram, spaced from the tree below it.
   topology: { marginBottom: 16 },
   tree: { listStyle: 'none', margin: 0, padding: 0 },
@@ -517,43 +661,17 @@ const styles: Record<string, CSSProperties> = {
   // Meets the centre of the card's first line: its 1px border, 10px of padding and half of a 20px line.
   connector: { width: 12, height: 1, marginTop: 21, flexShrink: 0 },
   itemBody: { flex: 1, minWidth: 0 },
-  nodeCard: { background: surface, border: `1px solid ${hairline}`, borderRadius: radius.inner, boxShadow: cardShadow },
+  nodeCard: { borderRadius: 2, overflow: 'hidden' },
   nodeRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px', padding: '10px 12px 10px 8px', minHeight: 40, boxSizing: 'border-box' },
-  toggle: {
-    fontFamily: fontSans,
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 22,
-    height: 22,
-    padding: 0,
-    borderRadius: 6,
-    border: `1px solid ${hairline}`,
-    background: surface,
-    color: ink.muted,
-    cursor: 'pointer',
-  },
+  toggle: { padding: 0, width: 22, height: 22, minWidth: 22, borderRadius: 1, border: '1px solid', borderColor: 'divider', color: 'text.secondary', '&:hover': { backgroundColor: 'transparent' } },
   toggleSpacer: { display: 'inline-block', width: 22, flexShrink: 0 },
-  name: { ...monoStyle, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' },
-  own: { ...monoStyle, fontSize: 12, color: ink.muted, whiteSpace: 'nowrap' },
-  // A solid pill, so it reads on the tint of the root-cause card.
-  rootCause: { display: 'inline-block', padding: '1px 8px', borderRadius: radius.pill, color: surface, fontSize: 11, fontWeight: 600, lineHeight: '16px', letterSpacing: '0.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' },
+  name: { fontFamily: fontMono, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' },
+  nameLink: { fontFamily: fontMono, fontWeight: 600, color: 'text.primary' },
+  own: { fontFamily: fontMono, fontSize: 12, color: 'text.secondary', whiteSpace: 'nowrap' },
   // The children's list drops its guide from the centre of the parent's toggle: 1px border, 8px padding, 11px.
-  children: { listStyle: 'none', margin: `8px 0 0 ${TOGGLE_CENTRE - 1}px`, padding: 0, borderLeft: `1px solid ${GUIDE}` },
-  events: {
-    margin: '0 12px 10px 40px',
-    padding: '6px 10px',
-    listStyle: 'none',
-    border: `1px solid ${statusColors.missing.border}`,
-    borderRadius: 6,
-    background: statusColors.missing.bg,
-    color: statusColors.missing.text,
-    fontSize: 12,
-    lineHeight: '18px',
-    overflowWrap: 'anywhere',
-  },
-  event: { margin: 0 },
-  eventReason: { ...monoStyle, fontWeight: 600 },
-  count: { opacity: 0.8 },
-};
-
+  children: { listStyle: 'none', margin: `8px 0 0 ${TOGGLE_CENTRE - 1}px`, padding: 0, borderLeft: '1px solid' },
+  events: { margin: '0 12px 10px 40px', padding: '6px 10px', listStyle: 'none', border: '1px solid', borderColor: 'divider', borderRadius: 1, fontSize: 12, lineHeight: '18px', overflowWrap: 'anywhere' },
+  event: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '0 6px', margin: 0, '& + &': { marginTop: 2 } },
+  eventType: { fontFamily: fontSans, fontWeight: 600, fontSize: 11, height: 18 },
+  eventReason: { fontFamily: fontMono, fontWeight: 600 },
+} satisfies Record<string, unknown>;
