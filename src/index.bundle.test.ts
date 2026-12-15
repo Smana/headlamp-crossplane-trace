@@ -11,8 +11,9 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'vite';
 import type { Headlamp } from '@kinvolk/headlamp-plugin/lib';
 import packageJson from '../package.json';
+import type { MapSource } from './headlamp-ext.d';
 import type { CrossplaneTracePlugin } from './index';
-import { MAP_SOURCE_NAME, type CrossplaneMapSource } from './map/source';
+import { MAP_SOURCE_ID, MAP_SOURCE_LABEL } from './integrations/map';
 import {
   FALLBACK_SIDEBAR_ICON,
   SIDEBAR_ICON,
@@ -73,13 +74,14 @@ async function buildDist(): Promise<Dist> {
  * request. Its `React`, `ReactJSX` and `ReactRouter` are the ones the test
  * hands it, as Headlamp hands a plugin its own copies, and its
  * `Headlamp.registerPlugin` files the plugins the bundle hands it under their
- * id, as Headlamp's page does. It has `Iconify.addIcon` only when `iconify`
- * asks for it: a Headlamp without it gets the fallback sidebar icon.
+ * id, as Headlamp's page does. Its `registerMapSource` takes a Headlamp
+ * `MapSource`, and it has `Iconify.addIcon` only when `iconify` asks for it: a
+ * Headlamp without it gets the fallback sidebar icon.
  */
 function fakeHeadlamp(react: ReactNamespace, options: { iconify?: 'addIcon' | 'no-addIcon' } = {}) {
   const sidebar: HeadlampSidebarEntry[] = [];
   const routes: HeadlampRoute[] = [];
-  const mapSources: CrossplaneMapSource[] = [];
+  const mapSources: MapSource[] = [];
   const icons: [name: string, data: HeadlampIconifyIconData][] = [];
   const plugins = new Map<string, CrossplaneTracePlugin>();
   const withAddIcon = options.iconify === 'addIcon';
@@ -91,7 +93,7 @@ function fakeHeadlamp(react: ReactNamespace, options: { iconify?: 'addIcon' | 'n
     } satisfies Pick<typeof Headlamp, 'registerPlugin'>,
     registerSidebarEntry: (entry: HeadlampSidebarEntry) => sidebar.push(entry),
     registerRoute: (route: HeadlampRoute) => routes.push(route),
-    registerMapSource: (source: CrossplaneMapSource) => mapSources.push(source),
+    registerMapSource: (source: MapSource) => mapSources.push(source),
     ApiProxy: { request: async () => ({ items: [] }) },
     React: react,
     ReactJSX,
@@ -149,7 +151,11 @@ function expectRegisteredOnce(headlamp: FakeHeadlamp) {
   expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([headlamp.withAddIcon ? SIDEBAR_ICON : FALLBACK_SIDEBAR_ICON]);
   expect(headlamp.icons).toEqual(headlamp.withAddIcon ? [[SIDEBAR_ICON, SIDEBAR_ICON_DATA]] : []);
   expect(headlamp.routes.map((route) => route.path)).toEqual(['/crossplane', TRACE_ROUTE]);
-  expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
+  expect(headlamp.mapSources.map((source) => [source.id, source.label, typeof source.useData])).toEqual([
+    [MAP_SOURCE_ID, MAP_SOURCE_LABEL, 'function'],
+  ]);
+  expect(headlamp.mapSources[0]).not.toHaveProperty('name');
+  expect(headlamp.mapSources[0]).not.toHaveProperty('load');
 }
 
 /** The plugin the bundle handed to Headlamp, as the page's `registerPlugin` filed it. */
@@ -265,7 +271,7 @@ describe('dist/main.js', () => {
     expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([FALLBACK_SIDEBAR_ICON]);
     expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual(['mdi:sitemap-outline']);
     expect(headlamp.routes.map((route) => route.path)).toEqual(['/crossplane', TRACE_ROUTE]);
-    expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
+    expect(headlamp.mapSources.map((source) => source.id)).toEqual([MAP_SOURCE_ID]);
   });
 
   describe.each(REACT_SHAPES)('when Headlamp evaluates it as a script and pluginLib.React is %s', (_, react) => {

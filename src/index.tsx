@@ -1,5 +1,5 @@
 import { Headlamp, type Plugin } from '@kinvolk/headlamp-plugin/lib';
-import { registerCrossplaneMapSource } from './map/source';
+import { registerCrossplaneMapSource } from './integrations/map';
 import { CompositeResourceList } from './xr/list';
 import { headlampPluginLib, registerPlugin, useTraceRouteMatch, type HeadlampPluginLib } from './xr/headlamp';
 import { TracePage } from './xr/trace';
@@ -13,7 +13,8 @@ import { TracePage } from './xr/trace';
  * `initialize()` registers the `Crossplane` sidebar entry, the composite
  * resource list at `/crossplane`, the trace page at
  * `/crossplane/trace/:group/:version/:kind/:namespace/:name`, and the map
- * source that draws every composite resource on Headlamp's map.
+ * source (`src/integrations/map.ts`) that draws every composite resource and
+ * its composed resources on Headlamp's map.
  */
 
 /** The id Headlamp files the plugin under. */

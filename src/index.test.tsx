@@ -3,9 +3,8 @@ import { MemoryRouter, Route } from 'react-router-dom';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { Headlamp } from '@kinvolk/headlamp-plugin/lib';
 import { CrossplaneTracePlugin, PLUGIN_ID } from './index';
-import type { CrossplaneMapLib } from './map/source';
-import { MAP_SOURCE_NAME } from './map/source';
-import type { CrossplaneMapSource } from './map/source';
+import type { FakePluginLibrary } from './testing/headlamp-fakes';
+import { MAP_SOURCE_ID, MAP_SOURCE_LABEL } from './integrations/map';
 import {
   FALLBACK_SIDEBAR_ICON,
   SIDEBAR_ICON,
@@ -35,7 +34,7 @@ vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
   } satisfies Pick<typeof Headlamp, 'registerPlugin'>,
 }));
 
-const global = globalThis as { pluginLib?: Partial<HeadlampPluginLib & CrossplaneMapLib> };
+const global = globalThis as { pluginLib?: Partial<HeadlampPluginLib & Pick<FakePluginLibrary, 'registerMapSource'>> };
 const saved = global.pluginLib;
 
 afterAll(() => {
@@ -45,18 +44,19 @@ afterAll(() => {
 /**
  * A Headlamp library that records what is registered and answers no cluster
  * request. It offers `registerMapSource` only in Headlamp versions that have
- * it, and `Iconify.addIcon` only when `iconify` asks for it.
+ * it, taking a Headlamp `MapSource` as the typed fake of `src/testing/headlamp-fakes.tsx`
+ * does, and `Iconify.addIcon` only when `iconify` asks for it.
  */
 function fakeHeadlamp(options: { withMap?: boolean; iconify?: 'addIcon' | 'no-addIcon' } = {}) {
   const sidebar: HeadlampSidebarEntry[] = [];
   const routes: HeadlampRoute[] = [];
-  const mapSources: CrossplaneMapSource[] = [];
+  const mapSources: Parameters<FakePluginLibrary['registerMapSource']>[0][] = [];
   const icons: [name: string, data: HeadlampIconifyIconData][] = [];
   const lib: HeadlampPluginLib = {
     registerSidebarEntry: (entry) => sidebar.push(entry),
     registerRoute: (route) => routes.push(route),
     ApiProxy: { request: async () => ({ items: [] }) },
-    ...(options.withMap ? { registerMapSource: (source: CrossplaneMapSource) => mapSources.push(source) } : {}),
+    ...(options.withMap ? { registerMapSource: (source: Parameters<FakePluginLibrary['registerMapSource']>[0]) => mapSources.push(source) } : {}),
     ...(options.iconify === 'addIcon'
       ? {
           Iconify: {
@@ -101,8 +101,16 @@ describe('the plugin entrypoint', () => {
     expect(headlamp.sidebar.map((entry) => [entry.label, entry.icon])).toEqual([['Crossplane', 'crossplane:logo']]);
     expect(headlamp.routes.map((route) => route.path)).toEqual(ROUTES);
     expect(typeof headlamp.routes[0].component).toBe('function');
-    expect(headlamp.mapSources.map((source) => source.name)).toEqual([MAP_SOURCE_NAME]);
-    expect(typeof headlamp.mapSources[0].load).toBe('function');
+    expect(headlamp.mapSources).toHaveLength(1);
+    expect(headlamp.mapSources[0]).toMatchObject({ id: MAP_SOURCE_ID, label: MAP_SOURCE_LABEL });
+    expect(MAP_SOURCE_ID).toBe('crossplane');
+    expect(MAP_SOURCE_LABEL).toBe('Crossplane');
+    // Headlamp's `GraphSources.tsx` loads `{ id, label, useData }` and skips a source without `useData`.
+    expect(typeof headlamp.mapSources[0].useData).toBe('function');
+    expect(headlamp.mapSources[0]).not.toHaveProperty('name');
+    expect(headlamp.mapSources[0]).not.toHaveProperty('load');
+    // The source's icon is the Crossplane logo the sidebar entry shows.
+    expect(renderToStaticMarkup(headlamp.mapSources[0].icon)).toContain('fill="currentColor"');
   });
 
   it('names the fallback icon, and registers no icon, in a Headlamp without Iconify.addIcon', () => {
@@ -125,6 +133,7 @@ describe('the plugin entrypoint', () => {
 
     expect(headlamp.sidebar).toHaveLength(1);
     expect(headlamp.routes).toHaveLength(2);
+    expect(headlamp.mapSources).toEqual([]);
   });
 
   it('registers nothing, without throwing, when Headlamp has no library to register with', () => {
