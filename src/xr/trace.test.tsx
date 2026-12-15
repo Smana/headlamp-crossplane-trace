@@ -8,13 +8,16 @@ import { darkTheme, lightTheme } from '@kinvolk/headlamp-plugin/lib/components/A
 import { createMuiTheme } from '@kinvolk/headlamp-plugin/lib/lib/themes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMapGraph } from '../map/source';
-import { buildTrace } from '../trace/build';
+import { buildTrace, nodeId } from '../trace/build';
 import { rollup, type TraceRollup } from '../trace/rollup';
 import type { K8sEvent, K8sObject, ResourceRef } from '../trace/types';
+import type { TraceFetcher, TraceRef, TraceTarget } from '../data/useTrace';
+import { UNAVAILABLE_MESSAGE } from '../data/useTrace';
 import { renderWithTheme, type ColorScheme } from '../testing/headlamp-fakes';
-import type { HeadlampPluginLib } from './headlamp';
+import { CLUSTER_SCOPE, traceRouteParams, type HeadlampPluginLib } from './headlamp';
+import { traceHref } from './list';
 import { formatTraceCommand } from './trace-helpers';
-import { TracePage, TraceResult, TraceView } from './trace';
+import { TracePage, TraceView } from './trace';
 
 interface Fixture {
   description: string;
@@ -343,20 +346,24 @@ function renderThemed(ui: ReactElement, scheme: ColorScheme) {
 }
 
 /**
- * The trace of a `Cluster` composite: the composite of the fixture without a
- * namespace, whose references therefore carry the namespace of each composed
- * resource, as a `Cluster` composite's do.
+ * The composite of the fixture as a `Cluster` composite: the same object
+ * without a namespace, whose references therefore carry the namespace of
+ * each composed resource, as a `Cluster` composite's do.
  */
-function clusterTrace(file: string): TraceRollup {
-  const fixture = loadFixture(file);
-  const composite = fixture.objects.find((object) => object.kind === 'App');
+function clusterComposite(file: string): K8sObject {
+  const composite = loadFixture(file).objects.find((object) => object.kind === 'App');
   if (!composite) {
     throw new Error(`${file} has no composite resource`);
   }
   const { namespace: omitted, ...metadata } = composite.metadata;
   const refs = (composite.spec?.crossplane?.resourceRefs ?? []).map((ref: ResourceRef) => ({ ...ref, namespace: omitted }));
-  const root: K8sObject = { ...composite, metadata, spec: { ...composite.spec, crossplane: { ...composite.spec?.crossplane, resourceRefs: refs } } };
-  return rollup(buildTrace(root, [root, ...fixture.objects.filter((object) => object.kind !== 'App')], fixture.events));
+  return { ...composite, metadata, spec: { ...composite.spec, crossplane: { ...composite.spec?.crossplane, resourceRefs: refs } } };
+}
+
+/** The trace of a `Cluster` composite: `clusterComposite`, rolled up above the other objects of the fixture. */
+function clusterTrace(file: string): TraceRollup {
+  const root = clusterComposite(file);
+  return rollup(buildTrace(root, [root, ...loadFixture(file).objects.filter((object) => object.kind !== 'App')], loadFixture(file).events));
 }
 
 /** An event about the Deployment of the fixtures, last seen at `lastTimestamp`. */
@@ -506,6 +513,7 @@ describe('TraceView on Headlamp\'s MUI theme', () => {
 
 describe('TracePage', () => {
   const params = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+  const apiVersion = `${params.group}/${params.version}`;
 
   /** A Headlamp library that answers no cluster request, with the router Headlamp v0.45 gives a page. */
   function headlamp(options: { useParams?: () => Record<string, string | undefined> } = {}): HeadlampPluginLib {
@@ -517,20 +525,75 @@ describe('TracePage', () => {
     };
   }
 
+  /**
+   * A `TraceFetcher` that answers `objects` by node id, a 404 for anything
+   * else and a number with that HTTP status, records what it was asked and
+   * watches nothing. The cluster objects of the fixture, by id, are `clusterOf`.
+   */
+  function fakeFetcher(objects: Record<string, K8sObject | number>) {
+    const gets: TraceRef[] = [];
+    const watches: TraceTarget[] = [];
+    const fetcher = {
+      async get(ref) {
+        gets.push({ ...ref });
+        const answer = objects[nodeId(ref.apiVersion, ref.kind, ref.namespace, ref.name)];
+        if (answer === undefined) {
+          throw Object.assign(new Error(`${ref.kind} ${ref.name} not found`), { status: 404 });
+        }
+        if (typeof answer === 'number') {
+          throw Object.assign(new Error(`the API answered ${answer} for ${ref.kind} ${ref.name}`), { status: answer });
+        }
+        return structuredClone(answer);
+      },
+      listOwned: async () => [],
+      listEvents: async () => [],
+      watch(target) {
+        watches.push({ ...target });
+        return () => {};
+      },
+    } satisfies TraceFetcher;
+    return { fetcher, gets, watches };
+  }
+
+  /** A `TraceFetcher` whose every read stays pending, for the page's loading state. */
+  function pendingFetcher(): TraceFetcher {
+    return {
+      get: () => new Promise<K8sObject>(() => {}),
+      listOwned: () => new Promise<K8sObject[]>(() => {}),
+      listEvents: () => new Promise<K8sEvent[]>(() => {}),
+      watch: () => () => {},
+    } satisfies TraceFetcher;
+  }
+
+  /** The objects of a fixture by node id, as a fake cluster answers them. */
+  function clusterOf(file: string): Record<string, K8sObject> {
+    return Object.fromEntries(
+      loadFixture(file).objects.map((object) => [nodeId(object.apiVersion, object.kind, object.metadata.namespace ?? '', object.metadata.name), object])
+    );
+  }
+
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
   });
 
-  it('reads the composite resource from useParams() when the route is rendered without a match', () => {
-    const markup = renderToStaticMarkup(<TracePage lib={headlamp({ useParams: () => params })} />);
-    expect(markup).toContain('role="status"');
-    expect(markup).toContain('Loading the trace of App demo-app');
+  it('shows a skeleton, and says which trace it is loading, while useTrace reads the composite resource', () => {
+    renderThemed(<TracePage lib={headlamp({ useParams: () => params })} fetcher={pendingFetcher()} />, 'light');
+
+    expect(screen.getByRole('status').textContent).toBe('Loading the trace of App demo-app…');
+    expect(document.querySelectorAll('.MuiSkeleton-root').length).toBeGreaterThan(0);
+    // Nothing of the trace is on the page yet: no heading, no callout.
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('reads the composite resource from the page path when there is no match and no useParams()', () => {
     for (const pathname of ['/c/prod/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app', '/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app']) {
       vi.stubGlobal('window', { location: { pathname } });
-      expect(textOf(renderToStaticMarkup(<TracePage lib={headlamp()} />))).toContain('Loading the trace of App demo-app');
+      const markup = renderToStaticMarkup(<TracePage lib={headlamp()} fetcher={pendingFetcher()} />);
+      expect(markup).toContain('role="status"');
+      expect(textOf(markup)).toContain('Loading the trace of App demo-app');
+      expect(markup).toContain('MuiSkeleton-root');
     }
   });
 
@@ -547,37 +610,121 @@ describe('TracePage', () => {
     vi.stubGlobal('window', { location: { pathname } });
 
     const fromMatch = renderToStaticMarkup(
-      <TracePage lib={headlamp({ useParams: () => ({}) })} match={{ params: { ...params, name: 'from-match' } }} />
+      <TracePage lib={headlamp({ useParams: () => ({}) })} match={{ params: { ...params, name: 'from-match' } }} fetcher={pendingFetcher()} />
     );
     const fromHook = renderToStaticMarkup(
       <TracePage
         lib={headlamp({ useParams: () => ({ ...params, name: 'from-hook' }) })}
         match={{ params: { ...params, name: 'from-match' } }}
+        fetcher={pendingFetcher()}
       />
     );
 
     expect(textOf(fromMatch)).toContain('Loading the trace of App from-match');
     expect(textOf(fromHook)).toContain('Loading the trace of App from-hook');
   });
-});
 
-describe('TraceResult', () => {
-  const target = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+  it('renders the trace useTrace reads, and reads it again when Refresh is clicked', async () => {
+    const fake = fakeFetcher(clusterOf('healthy.json'));
+    renderThemed(<TracePage lib={headlamp()} match={{ params }} fetcher={fake.fetcher} />, 'light');
 
-  it('says when the composite resource itself is not found', () => {
-    const markup = renderToStaticMarkup(<TraceResult loaded={{ state: 'not-found', target }} />);
-    expect(markup).toContain('role="alert"');
-    expect(textOf(markup)).toContain('App demo-app was not found in namespace demo (platform.example.io/v1alpha1).');
+    expect((await screen.findByRole('heading', { level: 2, name: 'App/demo-app' })).textContent).toBe('App/demo-app');
+    expect(screen.getByRole('status', { name: 'Composite resource status' }).textContent).toContain('Ready.');
+    // The composite resource was read as the route names it: namespace and all.
+    expect(fake.gets[0]).toEqual({ apiVersion, kind: 'App', name: 'demo-app', namespace: 'demo' });
+    const reads = fake.gets.length;
+    // While the trace is read again, the one on the page stays, and Refresh waits.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('heading', { level: 2, name: 'App/demo-app' })).not.toBeNull();
+    await waitFor(() => expect(fake.gets).toHaveLength(reads * 2));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it('shows why the composite resource could not be read', () => {
-    const markup = renderToStaticMarkup(<TraceResult loaded={{ state: 'error', target, message: 'forbidden' }} />);
-    expect(markup).toContain('role="alert"');
-    expect(textOf(markup)).toContain('forbidden');
+  it('shows why the trace could not be read, with a Retry button that reads it again', async () => {
+    const fake = fakeFetcher({ [nodeId(apiVersion, 'App', 'demo', 'demo-app')]: 500 });
+    renderThemed(<TracePage lib={headlamp()} match={{ params }} fetcher={fake.fetcher} />, 'light');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not load the trace of App demo-app: HTTP 500: the API answered 500 for App demo-app');
+    expect(screen.queryByRole('heading')).toBeNull();
+
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(fake.gets).toHaveLength(2));
+    expect(screen.getByRole('alert').textContent).toContain('Could not load the trace of App demo-app');
   });
 
-  it('renders a loaded trace', () => {
-    const trace = fixtureTrace('healthy.json');
-    expect(textOf(renderToStaticMarkup(<TraceResult loaded={{ state: 'trace', trace, notices: [] }} />))).toContain('Ready.');
+  it('says when the composite resource is not found, in which namespace or cluster-wide, and offers to look again', async () => {
+    const fake = fakeFetcher({});
+    const page = renderThemed(<TracePage lib={headlamp()} match={{ params }} fetcher={fake.fetcher} />, 'light');
+    expect((await screen.findByRole('alert')).textContent).toContain('App demo-app was not found in namespace demo (platform.example.io/v1alpha1).');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(fake.gets).toHaveLength(2));
+
+    // A Cluster composite is not looked for in a namespace.
+    page.rerender(
+      <ThemeProvider theme={headlampTheme('light')}>
+        <TracePage lib={headlamp()} match={{ params: { ...params, namespace: CLUSTER_SCOPE } }} fetcher={fake.fetcher} />
+      </ThemeProvider>
+    );
+    expect((await screen.findByRole('alert')).textContent).toContain('App demo-app was not found in the cluster (platform.example.io/v1alpha1).');
+  });
+
+  it('says Headlamp cannot reach a cluster from here, without a Retry that could change nothing', async () => {
+    // The one test of this file that lets `useTrace` find Headlamp's `ApiProxy` itself, which caches what it found.
+    delete (globalThis as { pluginLib?: unknown }).pluginLib;
+    renderThemed(<TracePage lib={headlamp()} match={{ params }} />, 'light');
+
+    expect((await screen.findByRole('alert')).textContent).toBe(UNAVAILABLE_MESSAGE);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('never shows the trace of one composite resource under the name of another', async () => {
+    const fake = fakeFetcher(clusterOf('healthy.json'));
+    const page = renderThemed(<TracePage lib={headlamp()} match={{ params }} fetcher={fake.fetcher} />, 'light');
+    await screen.findByRole('heading', { level: 2, name: 'App/demo-app' });
+
+    // The route now names a composite resource the cluster does not have.
+    page.rerender(
+      <ThemeProvider theme={headlampTheme('light')}>
+        <TracePage lib={headlamp()} match={{ params: { ...params, name: 'gone' } }} fetcher={fake.fetcher} />
+      </ThemeProvider>
+    );
+    expect((await screen.findByRole('alert')).textContent).toContain('App gone was not found in namespace demo');
+    expect(screen.queryByRole('heading', { level: 2, name: 'App/demo-app' })).toBeNull();
+  });
+
+  it('traces a Cluster composite from a _cluster route, without a namespace', async () => {
+    const cluster = clusterComposite('healthy.json');
+    const fake = fakeFetcher({ ...clusterOf('healthy.json'), [nodeId(apiVersion, 'App', '', 'demo-app')]: cluster });
+    renderThemed(<TracePage lib={headlamp()} match={{ params: { ...params, namespace: CLUSTER_SCOPE } }} fetcher={fake.fetcher} />, 'light');
+
+    expect((await screen.findByRole('heading', { level: 2, name: 'App/demo-app' })).textContent).toBe('App/demo-app');
+    expect(screen.getByTitle('A cluster-scoped composite resource').textContent).toBe('Cluster');
+    expect(screen.getByText(formatTraceCommand({ kind: 'App', name: 'demo-app' }))).not.toBeNull();
+    // Read cluster-wide, and watched cluster-wide: no namespace, not an empty one.
+    expect(fake.gets[0]).toEqual({ apiVersion, kind: 'App', name: 'demo-app', namespace: '' });
+    expect(fake.watches).toEqual([{ apiVersion, kind: 'App', name: 'demo-app' }]);
+  });
+
+  it('leads from a Cluster composite in the list to a trace route with no empty segment, which the page reads as cluster-scoped', async () => {
+    const href = traceHref({ Utils: { getCluster: () => 'prod' } }, { apiVersion, kind: 'App', namespace: '', name: 'demo-app' });
+    expect(href).toBe('/c/prod/crossplane/trace/platform.example.io/v1alpha1/App/_cluster/demo-app');
+    expect(href).not.toContain('//');
+    expect(traceRouteParams(undefined, undefined, href)).toEqual({ ...params, namespace: CLUSTER_SCOPE });
+
+    // The page reads the same parameters from the link's path when Headlamp gives it neither a match nor useParams().
+    const fromPath = traceRouteParams(undefined, undefined, href);
+    if (!fromPath) {
+      throw new Error(`${href} does not name a composite resource`);
+    }
+    const cluster = clusterComposite('healthy.json');
+    const fake = fakeFetcher({ ...clusterOf('healthy.json'), [nodeId(apiVersion, 'App', '', 'demo-app')]: cluster });
+    renderThemed(<TracePage lib={headlamp()} match={{ params: fromPath }} fetcher={fake.fetcher} />, 'light');
+
+    expect((await screen.findByRole('heading', { level: 2, name: 'App/demo-app' })).textContent).toBe('App/demo-app');
+    expect(fake.gets[0]?.namespace).toBe('');
+    expect(fake.watches[0]).toEqual({ apiVersion, kind: 'App', name: 'demo-app' });
   });
 });

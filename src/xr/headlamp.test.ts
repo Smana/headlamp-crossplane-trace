@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route } from 'react-router-dom';
 import { afterEach, afterAll, describe, expect, it, vi } from 'vitest';
 import {
+  CLUSTER_SCOPE,
   clusterPath,
   currentCluster,
   describeError,
@@ -15,7 +16,9 @@ import {
   SIDEBAR_ICON,
   SIDEBAR_ICON_DATA,
   SIDEBAR_NAME,
+  traceRouteOf,
   traceRouteParams,
+  traceTargetOf,
   useTraceRouteMatch,
   type HeadlampApiProxy,
   type HeadlampIconifyIconData,
@@ -23,7 +26,7 @@ import {
   type HeadlampRouteProps,
   type HeadlampSidebarEntry,
 } from './headlamp';
-import { TRACE_ROUTE } from './rows';
+import { traceRoute, TRACE_ROUTE } from './rows';
 
 /** An `ApiProxy.request` that answers from a map keyed by path, and records the requests. */
 function fakeApiProxy(answers: Record<string, unknown>): HeadlampApiProxy & { requests: string[] } {
@@ -207,6 +210,68 @@ describe('traceRouteParams', () => {
     expect(traceRouteParams(undefined, undefined, '/c/prod/crossplane/trace/g/v1/App/demo')).toBeUndefined();
     expect(traceRouteParams(undefined, undefined, '/crossplane/trace/g/v1/App/demo/a/extra')).toBeUndefined();
     expect(traceRouteParams({}, {}, undefined)).toBeUndefined();
+  });
+});
+
+describe('traceRouteOf', () => {
+  const namespaced = { apiVersion: 'platform.example.io/v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+  const cluster = { ...namespaced, namespace: '' };
+
+  it('is the trace route of a Namespaced composite, unchanged', () => {
+    expect(traceRouteOf(namespaced)).toBe('/crossplane/trace/platform.example.io/v1alpha1/App/demo/demo-app');
+    expect(traceRouteOf(namespaced)).toBe(traceRoute(namespaced));
+  });
+
+  it("spells the namespace slot of a Cluster composite's route as _cluster, which is no namespace's name", () => {
+    expect(traceRouteOf(cluster)).toBe(`/crossplane/trace/platform.example.io/v1alpha1/App/${CLUSTER_SCOPE}/demo-app`);
+    expect(CLUSTER_SCOPE).toBe('_cluster');
+    // An empty segment would not match TRACE_ROUTE's `:namespace`, and Headlamp would answer with its 404 page.
+    expect(traceRouteOf(cluster)).not.toContain('//');
+    expect(traceRoute(cluster)).toContain('//');
+  });
+});
+
+describe('traceTargetOf', () => {
+  const params = { group: 'platform.example.io', version: 'v1alpha1', kind: 'App', namespace: 'demo', name: 'demo-app' };
+  const namespaced = { apiVersion: 'platform.example.io/v1alpha1', kind: 'App', name: 'demo-app', namespace: 'demo' };
+  const cluster = { apiVersion: 'platform.example.io/v1alpha1', kind: 'App', name: 'demo-app' };
+
+  it('names the composite resource of the five route parameters as useTrace reads it', () => {
+    expect(traceTargetOf(params)).toEqual(namespaced);
+  });
+
+  it("names a Cluster composite without a namespace, from the route's _cluster or from a missing or empty one", () => {
+    expect(traceTargetOf({ ...params, namespace: CLUSTER_SCOPE })).toEqual(cluster);
+    expect(traceTargetOf({ ...params, namespace: '' })).toEqual(cluster);
+    const { namespace: omitted, ...withoutNamespace } = params;
+    expect(omitted).toBe('demo');
+    expect(traceTargetOf(withoutNamespace)).toEqual(cluster);
+    // No namespace key at all, not an empty one: `useTrace` reads the object cluster-wide.
+    expect(traceTargetOf({ ...params, namespace: CLUSTER_SCOPE })).not.toHaveProperty('namespace');
+  });
+
+  it('spells the apiVersion of a kind in the core group without a group', () => {
+    expect(traceTargetOf({ group: '', version: 'v1', kind: 'ConfigMap', namespace: 'demo', name: 'settings' })).toEqual({
+      apiVersion: 'v1',
+      kind: 'ConfigMap',
+      name: 'settings',
+      namespace: 'demo',
+    });
+  });
+
+  it('is null unless a kind and a name are named', () => {
+    expect(traceTargetOf(undefined)).toBeNull();
+    expect(traceTargetOf({})).toBeNull();
+    expect(traceTargetOf({ ...params, name: '' })).toBeNull();
+    expect(traceTargetOf({ ...params, kind: undefined })).toBeNull();
+    expect(traceTargetOf({ ...params, version: undefined })).toBeNull();
+  });
+
+  it('round-trips with traceRouteOf and traceRouteParams: the route of a composite names it back', () => {
+    for (const target of [namespaced, cluster]) {
+      const route = traceRouteOf({ ...target, namespace: target.namespace ?? '' });
+      expect(traceTargetOf(traceRouteParams(undefined, undefined, `/c/prod${route}`))).toEqual(target);
+    }
   });
 });
 

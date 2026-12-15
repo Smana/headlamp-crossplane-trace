@@ -14,7 +14,7 @@ import type { NodeStatus } from '../trace/status';
 import type { K8sCondition, K8sObject } from '../trace/types';
 import { STATUSES_WORST_FIRST, StatusBadge, StatusIcon, statusInk } from '../ui/StatusBadge';
 import { fontMono, fontSans } from '../ui/theme';
-import { clusterPath, currentCluster, type HeadlampPluginLib } from './headlamp';
+import { clusterPath, currentCluster, traceRouteOf, type HeadlampPluginLib } from './headlamp';
 import { traceRoute, type TraceTarget } from './rows';
 
 /**
@@ -589,9 +589,9 @@ export function CompositeResourceList({ lib, listAdapter, cache, now }: Composit
   );
 }
 
-/** Where the name of `target` leads: the trace route of its composite resource, in the cluster the list is open on. */
+/** Where the name of `target` leads: the trace route of its composite resource, in the cluster the list is open on. A `Cluster` composite's route spells `CLUSTER_SCOPE` where a namespace goes. */
 export function traceHref(lib: Pick<HeadlampPluginLib, 'Utils'>, row: TraceTarget): string {
-  return clusterPath(lib, traceRoute(row));
+  return clusterPath(lib, traceRouteOf(row));
 }
 
 const styles = {

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Alert, Box, Button, Chip, Link, Paper, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, Link, Paper, Skeleton, Typography } from '@mui/material';
 import { alpha, useTheme, type Theme } from '@mui/material/styles';
 import { MapGraphOverview } from '../map/overview';
 import { buildMapGraph } from '../map/source';
+import { refId, useTrace, type TraceFetcher, type TraceTarget, type UseTraceState } from '../data/useTrace';
 import { isFailingStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
 import type { NodeStatus } from '../trace/status';
 import type { K8sEvent } from '../trace/types';
@@ -10,17 +11,14 @@ import { StatusBadge, statusInk } from '../ui/StatusBadge';
 import { fontMono, fontSans } from '../ui/theme';
 import {
   clusterPath,
-  describeError,
-  headlampClusterReader,
   LIST_PATH,
   traceRouteParams,
-  type ClusterReader,
+  traceTargetOf,
   type HeadlampPluginLib,
   type HeadlampRouter,
 } from './headlamp';
 import { ConditionChip, MonoBadge, ViewStyles } from './list';
 import { formatTraceCommand, resourceDetailRoute, sortEventsNewestFirst } from './trace-helpers';
-import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './trace-loader';
 
 /**
  * The trace page.
@@ -30,7 +28,9 @@ import { loadTrace, traceTarget, type LoadedTrace, type TraceTarget } from './tr
  * it draws the trace as a topology diagram, the same one the map source
  * hands to Headlamp's map, so the shape of the trace is visible at a glance.
  * `TracePage` is the live wrapper for Headlamp: it reads the composite
- * resource and its composed resources, rolls them up and renders `TraceView`.
+ * resource its route names from the cluster through `useTrace`, and renders
+ * a skeleton while the trace is read, an alert with a Retry button when it
+ * could not be, and `TraceView` once it is.
  *
  * Every colour of `TraceView` comes from Headlamp's MUI theme, so the page
  * reads in light and dark mode alike; no colour is spelled in this file.
@@ -45,6 +45,8 @@ export interface TraceViewProps {
   onBack?: () => void;
   /** Called when the user asks for the trace again. The header shows a Refresh button only when given. */
   onRefresh?: () => void;
+  /** Whether the trace is being read again: the Refresh button waits, and the trace on the page stays until the new one arrives. */
+  refreshing?: boolean;
   /**
    * Where the name of a node leads: Headlamp's detail page of the resource,
    * outside any cluster, by default. The live page adds Headlamp's `/c/<cluster>`.
@@ -58,11 +60,18 @@ export interface TracePageProps {
   lib: HeadlampPluginLib;
   /**
    * The trace route's `match`, whose `params` are `group`, `version`, `kind`,
-   * `namespace` and `name`, as React Router v5 passes it. Headlamp v0.45
-   * renders the route without it, so the page reads the parameters from
-   * `useParams()` and from the page's path as well.
+   * `namespace` and `name`, as React Router v5 passes it; `namespace` is
+   * `CLUSTER_SCOPE` for a `Cluster` composite. Headlamp v0.45 renders the
+   * route without it, so the page reads the parameters from `useParams()`
+   * and from the page's path as well.
    */
   match?: { params: Record<string, string> };
+  /**
+   * Reads the trace from the cluster: Headlamp's `ApiProxy`, as `useTrace`
+   * finds it in the plugin library, by default. A test or a story injects a
+   * fake, as the list takes a `listAdapter`.
+   */
+  fetcher?: TraceFetcher;
 }
 
 /** Headlamp's route to the detail page of a node's resource. */
@@ -81,7 +90,7 @@ type CopyState = 'idle' | 'copied' | 'unavailable';
 /** How long the Copy button says it copied before it offers to copy again. */
 const COPIED_MS = 2000;
 
-export function TraceView({ trace, notices = [], onBack, onRefresh, nodeHref = detailRouteOf }: TraceViewProps) {
+export function TraceView({ trace, notices = [], onBack, onRefresh, refreshing = false, nodeHref = detailRouteOf }: TraceViewProps) {
   const { root } = trace;
   // The root cause comes from the nine-state status of the root: what the callout explains is also what the tree highlights.
   const rootCause = root.rootCause;
@@ -132,7 +141,7 @@ export function TraceView({ trace, notices = [], onBack, onRefresh, nodeHref = d
             <StatusBadge status={root.nodeStatus} stale={root.stale} />
             <CopyCommandButton command={command} state={copyState} onState={setCopyState} />
             {onRefresh && (
-              <Button size="small" color="inherit" onClick={onRefresh}>
+              <Button size="small" color="inherit" disabled={refreshing} onClick={onRefresh}>
                 Refresh
               </Button>
             )}
@@ -515,14 +524,13 @@ function calloutSeverity(status: NodeStatus): 'error' | 'warning' | 'info' | 'su
   }
 }
 
-/** The live trace page: reads the route, loads the trace through Headlamp and renders `TraceView`. */
-export function TracePage({ lib, match }: TracePageProps) {
+/** The live trace page: reads the route, loads the trace of the composite resource it names through `useTrace`, and renders `TraceView`. */
+export function TracePage({ lib, match, fetcher }: TracePageProps) {
   // A hook of Headlamp's router, called on every render like any hook: the
   // library does not change between the renders of a page.
   const hookParams = lib.ReactRouter?.useParams?.();
   const params = useMemo(() => traceRouteParams(hookParams, match?.params), [hookParams, match?.params]);
-  const reader = useMemo(() => headlampClusterReader(lib.ApiProxy), [lib]);
-  const target = useMemo(() => traceTarget(params), [params]);
+  const target = useMemo(() => traceTargetOf(params), [params]);
 
   if (!target) {
     return (
@@ -531,83 +539,117 @@ export function TracePage({ lib, match }: TracePageProps) {
       </Typography>
     );
   }
-  return <LoadingTracePage key={traceKey(target)} reader={reader} target={target} lib={lib} />;
+  // Keyed by the route, so that another composite resource starts from its own loading state and tree.
+  return <LiveTrace key={refId({ ...target, namespace: target.namespace ?? '' })} lib={lib} target={target} fetcher={fetcher} />;
 }
 
-/** The route of one composite resource as one string, to key the page's state by it. */
-function traceKey(target: TraceTarget): string {
-  return `${target.group}/${target.version}/${target.kind}/${target.namespace}/${target.name}`;
-}
-
-interface LoadingTracePageProps {
-  reader: ClusterReader;
-  target: TraceTarget;
-  /** Headlamp's library, which gives the page its back button through its router; absent outside Headlamp. */
+interface LiveTraceProps {
+  /** Headlamp's library, which gives the page its back button and node links through its router; unused outside Headlamp. */
   lib: HeadlampPluginLib;
+  target: TraceTarget;
+  /** Reads the trace; Headlamp's `ApiProxy` when absent. */
+  fetcher: TraceFetcher | undefined;
 }
 
-/** Loads the trace of `target` once and shows the result. Its parent keys it by the route. */
-function LoadingTracePage({ reader, target, lib }: LoadingTracePageProps) {
-  const [loaded, setLoaded] = useState<LoadedTrace | null>(null);
+/** The trace of `target` as `useTrace` reads it: a skeleton, an alert with Retry, or `TraceView` with Refresh. */
+function LiveTrace({ lib, target, fetcher }: LiveTraceProps) {
+  const trace = useTrace(target, fetcher === undefined ? {} : { fetcher });
 
-  useEffect(() => {
-    let active = true;
-    loadTrace(reader, target).then(
-      (result) => {
-        if (active) {
-          setLoaded(result);
-        }
-      },
-      (reason: unknown) => {
-        if (active) {
-          setLoaded({ state: 'error', target, message: `Could not load the trace: ${describeError(reason)}` });
-        }
-      }
-    );
-    return () => {
-      active = false;
-    };
-  }, [reader, target]);
+  switch (trace.status) {
+    case 'loading':
+      return <TraceSkeleton target={trace.target} />;
+    case 'not-found':
+    case 'error':
+      return <TraceAlert state={trace} onRetry={trace.refresh} />;
+    case 'unavailable':
+      // Nothing can reach a cluster from here, so asking again would change nothing: there is no Retry.
+      return (
+        <Alert severity="error" role="alert" sx={styles.message}>
+          {trace.message}
+        </Alert>
+      );
+    case 'loaded': {
+      const router = lib.ReactRouter;
+      // Inside Headlamp the back button and the node links go through its router; elsewhere the view stands on its own.
+      return router ? (
+        <NavigatingTraceView trace={trace.trace} lib={{ ...lib, ReactRouter: router }} onRefresh={trace.refresh} refreshing={trace.loading} />
+      ) : (
+        <TraceView trace={trace.trace} onRefresh={trace.refresh} refreshing={trace.loading} />
+      );
+    }
+    default:
+      // `'idle'`: the hook has a target here, so it never reports one.
+      return null;
+  }
+}
 
-  if (!loaded) {
-    return (
-      <Typography component="p" role="status" sx={styles.message}>
+/**
+ * The page while the first trace of `target` is read: a status that says
+ * what is loading, above skeletons in the shape of `TraceView`: a title, a
+ * subtitle, the callout, the topology diagram and the first tree cards.
+ */
+function TraceSkeleton({ target }: { target: TraceTarget }) {
+  return (
+    <Box component="section" aria-busy="true" sx={styles.view}>
+      <Typography component="p" role="status" sx={styles.loadingMessage}>
         Loading the trace of {target.kind} {target.name}…
       </Typography>
-    );
-  }
-  return <TraceResult loaded={loaded} lib={lib} />;
+      <Box aria-hidden="true" sx={styles.skeleton}>
+        <Skeleton variant="rounded" width={260} height={32} />
+        <Skeleton variant="text" width={320} height={20} />
+        <Skeleton variant="rounded" height={72} />
+        <Skeleton variant="rounded" height={140} />
+        <Skeleton variant="rounded" height={40} />
+        <Skeleton variant="rounded" height={40} sx={styles.skeletonChild} />
+      </Box>
+    </Box>
+  );
 }
 
-/** The loaded trace, or why there is none. */
-export function TraceResult({ loaded, lib }: { loaded: LoadedTrace; lib?: HeadlampPluginLib }) {
-  if (loaded.state === 'trace') {
-    const router = lib?.ReactRouter;
-    if (lib && router) {
-      return <NavigatingTraceView trace={loaded.trace} notices={loaded.notices} lib={{ ...lib, ReactRouter: router }} />;
-    }
-    return <TraceView trace={loaded.trace} notices={loaded.notices} />;
-  }
+/** Why the composite resource of `state` has no trace: the API answered 404 for it, or it could not be read. */
+type TraceFailure = Extract<UseTraceState, { status: 'not-found' | 'error' }>;
 
-  const { target } = loaded;
-  const apiVersion = target.group === '' ? target.version : `${target.group}/${target.version}`;
+/** Why the composite resource of `state` has no trace, with a Retry button that reads it again. */
+function TraceAlert({ state, onRetry }: { state: TraceFailure; onRetry: () => void }) {
+  const { target } = state;
+  const where = target.namespace === undefined ? 'in the cluster' : `in namespace ${target.namespace}`;
   return (
-    <Alert severity="error" role="alert" sx={styles.message}>
-      {loaded.state === 'not-found'
-        ? `${target.kind} ${target.name} was not found in namespace ${target.namespace} (${apiVersion}).`
-        : loaded.message}
+    <Alert
+      severity={state.status === 'not-found' ? 'warning' : 'error'}
+      role="alert"
+      action={
+        <Button color="inherit" size="small" onClick={onRetry}>
+          Retry
+        </Button>
+      }
+      sx={styles.message}
+    >
+      {state.status === 'not-found'
+        ? `${target.kind} ${target.name} was not found ${where} (${target.apiVersion}).`
+        : `Could not load the trace of ${target.kind} ${target.name}: ${state.message}`}
     </Alert>
   );
 }
 
 /** The trace view with its back button wired to Headlamp's router, and its nodes linking to their pages in the cluster the page is open on. Rendered only inside Headlamp, where the router exists. */
-function NavigatingTraceView({ trace, notices, lib }: { trace: TraceRollup; notices: string[]; lib: HeadlampPluginLib & { ReactRouter: HeadlampRouter } }) {
+function NavigatingTraceView({
+  trace,
+  lib,
+  onRefresh,
+  refreshing,
+}: {
+  trace: TraceRollup;
+  lib: HeadlampPluginLib & { ReactRouter: HeadlampRouter };
+  onRefresh: () => void;
+  refreshing: boolean;
+}) {
   const history = lib.ReactRouter.useHistory();
   return (
     <TraceView
       trace={trace}
-      notices={notices}
       onBack={() => history.push(clusterPath(lib, LIST_PATH))}
+      onRefresh={onRefresh}
+      refreshing={refreshing}
       nodeHref={(node) => clusterPath(lib, detailRouteOf(node))}
     />
   );
@@ -620,6 +662,12 @@ const styles = {
   view: { fontFamily: fontSans, fontVariantNumeric: 'tabular-nums', color: 'text.primary', fontSize: 14, p: '20px', maxWidth: 1100 },
   // A message of the page that stands alone, outside the view's card.
   message: { fontFamily: fontSans, p: 12 },
+  // What the page says while the trace is read, above the skeletons.
+  loadingMessage: { fontFamily: fontSans, p: 12, paddingBottom: 0 },
+  // The skeletons of the loading page, stacked like the parts of `TraceView`.
+  skeleton: { display: 'flex', flexDirection: 'column', gap: 1.5, padding: 12 },
+  // The card of a node below the root, indented like the tree's children.
+  skeletonChild: { width: '60%', marginLeft: TOGGLE_CENTRE - 1 },
   header: { margin: '0 0 16px' },
   back: { fontFamily: fontSans, fontWeight: 600, borderRadius: 9999, marginBottom: 12 },
   headingRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px 16px' },
