@@ -13,6 +13,12 @@ export interface K8sObjectMeta {
   /** Absent on cluster-scoped resources. */
   namespace?: string;
   uid?: string;
+  /** `metadata.creationTimestamp`, which every object created through the API has. */
+  creationTimestamp?: string;
+  /** Set once the object has been asked to be deleted. */
+  deletionTimestamp?: string;
+  /** The object's spec generation, which a condition's `observedGeneration` refers to. */
+  generation?: number;
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
   ownerReferences?: OwnerRef[];
@@ -76,6 +82,8 @@ export interface K8sEvent {
   count?: number;
   firstTimestamp?: string;
   lastTimestamp?: string;
+  /** `eventTime`, which events created through the events API set instead of the timestamps above. */
+  eventTime?: string;
   [extra: string]: unknown;
 }
 
@@ -90,6 +98,8 @@ export interface K8sObject {
       resourceRefs?: ResourceRef[];
       [extra: string]: unknown;
     };
+    /** `spec.managementPolicies` of a managed resource; empty when it manages nothing. */
+    managementPolicies?: string[];
     [extra: string]: unknown;
   };
   status?: {
@@ -97,6 +107,14 @@ export interface K8sObject {
     [extra: string]: unknown;
   };
   [extra: string]: unknown;
+}
+
+/** Why the API did not return a node's object, when it answered with an error. */
+export interface TraceFetchError {
+  /** The HTTP status code of the API server's answer, when it gave one. */
+  code?: number;
+  /** The error's own text: the API server's message, or the fetch failure's. */
+  message: string;
 }
 
 /** Whether a node's object could be read from the cluster object set. */
@@ -113,6 +131,13 @@ export interface TraceNode {
   namespace: string;
   uid?: string;
   presence: TraceNodePresence;
+  /**
+   * The error the API answered with for an object that is `'not-readable'`: a
+   * 403 (RBAC), or any other error such as a 500 or a kind the API server
+   * does not serve, which the status model reports as `Unknown` with the
+   * error's text rather than as `Forbidden`.
+   */
+  fetchError?: TraceFetchError;
   /** The cluster object. Absent when `presence` is `'missing'` or `'not-readable'`. */
   object?: K8sObject;
   /** Events whose `involvedObject` is this node. */
