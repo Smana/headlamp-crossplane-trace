@@ -19,13 +19,15 @@ The plugin is **100% generic**. It ships no knowledge of any platform: it discov
 `spec.crossplane.resourceRefs` and `metadata.ownerReferences` tree your compositions produce. The
 same bundle works with any Crossplane v2 installation and any composition.
 
-## Screenshots
+## Demo & Screenshots
 
-### Composite Resource List in Headlamp (live Crossplane v2 cluster)
+> **Live screencast (42 s, Headlamp v0.45 on GKE):** [Watch / download `docs/media/headlamp-v0.2-demo.mp4`](docs/media/headlamp-v0.2-demo.mp4) (also embedded in the [Built with Maku case study](https://maku.build/docs/use/built-with-maku/)) — walks through dynamic XRD discovery in dark mode, URL-synced filters, the trace page with **Copy CLI**, and the native Headlamp Map source.
 
-![Composite Resource List in Headlamp](docs/images/headlamp-xr-list.png)
+### Composite Resource List in Headlamp (dark mode, live Crossplane v2 cluster)
 
-### Live Trace Page in Headlamp
+![Composite Resource List in Headlamp dark mode](docs/images/headlamp-xr-list.png)
+
+### Live Trace Page in Headlamp (`App/image-gallery` — 29 nodes, 28 edges)
 
 ![Live Trace Page in Headlamp](docs/images/headlamp-trace-live.png)
 
@@ -33,22 +35,33 @@ same bundle works with any Crossplane v2 installation and any composition.
 
 ![Trace Page — Failing Managed Resource](docs/images/trace-failing.png)
 
-### Crossplane Resource Topology (Headlamp Map Source)
+### Headlamp Map Source (`Crossplane` registered alongside Flux & Workloads)
 
-![Crossplane Resource Topology](docs/images/map-topology.png)
+![Headlamp Map source selector showing Crossplane](docs/images/map-sources-crossplane.png)
+
+![Crossplane resources rendered live inside Headlamp Map](docs/images/map-topology.png)
 
 ## Features
 
 - **Composite resource list** (`/crossplane`), with one row for every composite resource of every
-  namespaced XRD in the cluster. Failing, missing and not readable resources are listed first, and
-  each row shows its `Ready` and `Synced` conditions and the name and reason of its deepest failing
-  leaf. A row opens the trace.
-- **Trace page** for one composite resource. A banner names the deepest resource that is not ready,
-  together with its reason and message, and the tree below it is expanded along the path to that
-  resource. Every node shows its status, and the `Warning` events about it.
-- **Headlamp Map source**. The same traces become a graph on Headlamp's map: one node per composite
-  and composed resource, one edge per link, each with its status. It needs a Headlamp whose plugin
-  library offers `registerMapSource`; an older Headlamp keeps the two pages.
+  `Namespaced` and `Cluster`-scoped Crossplane v2 XRD in the cluster (`LegacyCluster` XRDs are
+  reported in a notice). Failing, missing, and unreadable resources are listed first; Kind,
+  Namespace, and Search filters sync to the URL; rows use real `<a href>` links for middle-click
+  and browser history.
+- **Nine-state status model & stale-generation marker**. Every node rolls up worst-first across
+  nine states (`ready`, `creating`, `reconciling`, `deleting`, `paused`, `failing`, `missing`,
+  `not-readable`, `unknown`) and flags objects whose `observedGeneration` lags behind
+  `metadata.generation`.
+- **Trace page** for one composite resource. A banner names the deepest resource that is not ready
+  with its reason and message, provides a one-click **Copy CLI** (`crossplane resource trace ...`)
+  button and **Refresh** action, embeds an SVG resource topology diagram, and expands the tree
+  along the failing path with native Headlamp resource links and newest-first events.
+- **Native Headlamp MUI theme**. Every view and badge uses Headlamp's MUI theme tokens so both
+  light and dark modes render natively with zero hardcoded light-only surfaces.
+- **Headlamp Map source**. Registers a native `{ id, label, icon, useData }` `Crossplane` source
+  in Headlamp's built-in Map, wrapping every object in a real Headlamp `KubeObject`
+  (`K8s.ResourceClasses` / `K8s.crd.makeCustomResourceClass`) so clicking any Crossplane node opens
+  Headlamp's resource drawer.
 - **RBAC holes are visible, not hidden.** A composed resource the plugin may not list is shown as
   *not readable*, and a reference whose object does not exist as *missing*. Neither is dropped from
   the tree, so a trace never looks healthy because of a missing permission.
