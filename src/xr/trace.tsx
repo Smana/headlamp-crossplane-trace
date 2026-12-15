@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react';
 import { MapGraphOverview } from '../map/overview';
 import { buildMapGraph } from '../map/source';
 import { isFailingStatus, type NodeStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
@@ -52,11 +52,13 @@ export interface TracePageProps {
 }
 
 export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
-  const { root, failingLeaf } = trace;
-  const failingPath = useMemo(() => new Set(trace.failingPath), [trace.failingPath]);
+  const { root } = trace;
+  // The root cause comes from the nine-state status of the root: what the callout explains is also what the tree highlights.
+  const rootCause = root.rootCause;
+  const rootCausePath = useMemo(() => new Set(rootCause?.path ?? []), [rootCause]);
   // The same graph the map source builds for Headlamp's map, for this one trace.
   const graph = useMemo(() => buildMapGraph([trace]), [trace]);
-  // Only the nodes the user toggled are in here; every other node is open while it is the root or on the failing path.
+  // Only the nodes the user toggled are in here; every other node is open while it is the root or on the root cause path.
   const [toggled, setToggled] = useState<Readonly<Record<string, boolean>>>({});
 
   return (
@@ -84,28 +86,28 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
         </div>
       </header>
 
-      {failingLeaf ? (
-        <section role="alert" aria-label="Failing leaf" style={calloutStyle(failingLeaf.status)}>
+      {rootCause ? (
+        <section role="alert" aria-label="Root cause" style={calloutStyle(rootCause.status)}>
           <div style={styles.calloutHead}>
-            <StatusBadge status={failingLeaf.status} />
+            <StatusBadge status={rootCause.status} />
             <span style={styles.calloutLabel}>Root cause</span>
           </div>
           <p style={styles.calloutText}>
             <strong>Not Ready.</strong> The deepest resource that is not ready is{' '}
             <strong>
-              {failingLeaf.kind}/{failingLeaf.name}
+              {rootCause.kind}/{rootCause.name}
             </strong>{' '}
-            in namespace <strong>{failingLeaf.namespace === '' ? '(cluster-scoped)' : failingLeaf.namespace}</strong>.
+            in namespace <strong>{rootCause.namespace === '' ? '(cluster-scoped)' : rootCause.namespace}</strong>.
           </p>
-          {(failingLeaf.reason !== undefined || failingLeaf.message !== undefined) && (
+          {(rootCause.reason !== undefined || rootCause.message !== undefined) && (
             <code style={styles.codeBox}>
-              {failingLeaf.reason}
-              {failingLeaf.reason !== undefined && failingLeaf.message !== undefined ? ': ' : ''}
-              {failingLeaf.message}
+              {rootCause.reason}
+              {rootCause.reason !== undefined && rootCause.message !== undefined ? ': ' : ''}
+              {rootCause.message}
             </code>
           )}
         </section>
-      ) : (
+      ) : root.nodeStatus === 'Ready' ? (
         <section role="status" aria-label="Composite resource status" style={calloutStyle('ready')}>
           <div style={styles.calloutHead}>
             <StatusBadge status="ready" />
@@ -113,6 +115,21 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
           <p style={styles.calloutText}>
             <strong>Ready.</strong> The composite resource {root.kind}/{root.name} and every resource below it are ready.
           </p>
+        </section>
+      ) : (
+        // Not Ready, but nothing below needs attention yet: say which of the states that are not callouts the root is in.
+        <section role="status" aria-label="Composite resource status" style={calloutStyle('unknown')}>
+          <div style={styles.calloutHead}>
+            <StatusBadge status="unknown" label={root.nodeStatus.toLowerCase()} />
+          </div>
+          <p style={styles.calloutText}>{pendingCallout(root)}</p>
+          {(root.reason !== undefined || root.message !== undefined) && (
+            <code style={styles.codeBox}>
+              {root.reason}
+              {root.reason !== undefined && root.message !== undefined ? ': ' : ''}
+              {root.message}
+            </code>
+          )}
         </section>
       )}
 
@@ -135,9 +152,9 @@ export function TraceView({ trace, notices = [], onBack }: TraceViewProps) {
           node={root}
           root
           defaultOpen
-          failingPath={failingPath}
-          failingLeafId={failingLeaf?.nodeId ?? null}
-          guide={failingLeaf ? GUIDE_HIGHLIGHT[failingLeaf.status] : null}
+          rootCausePath={rootCausePath}
+          rootCauseId={rootCause?.nodeId ?? null}
+          guide={rootCause ? GUIDE_HIGHLIGHT[rootCause.status] : null}
           toggled={toggled}
           onToggle={setToggled}
         />
@@ -150,25 +167,25 @@ interface TraceNodeItemProps {
   node: RolledUpNode;
   /** Whether the node is the composite resource itself, which has no guide line above it. */
   root?: boolean;
-  /** Whether the node is open until the user toggles it: the root and every node on the failing path are. */
+  /** Whether the node is open until the user toggles it: the root and every node on the root cause path are. */
   defaultOpen: boolean;
-  failingPath: ReadonlySet<string>;
-  failingLeafId: string | null;
-  /** The colour of the guide lines along the failing path; null when the trace has no failing leaf. */
+  rootCausePath: ReadonlySet<string>;
+  rootCauseId: string | null;
+  /** The colour of the guide lines along the root cause path; null when the trace has no root cause. */
   guide: string | null;
   toggled: Readonly<Record<string, boolean>>;
   onToggle: (update: (previous: Readonly<Record<string, boolean>>) => Readonly<Record<string, boolean>>) => void;
 }
 
 /** One node of the tree: its card, why it is not ready, its Warning events and, when open, its children. */
-function TraceNodeItem({ node, root = false, defaultOpen, failingPath, failingLeafId, guide, toggled, onToggle }: TraceNodeItemProps) {
+function TraceNodeItem({ node, root = false, defaultOpen, rootCausePath, rootCauseId, guide, toggled, onToggle }: TraceNodeItemProps) {
   const isLeaf = node.children.length === 0;
   const expanded = toggled[node.id] ?? defaultOpen;
   const warnings = node.events.filter((event) => event.type === 'Warning');
-  const isFailingLeaf = node.id === failingLeafId;
-  const onFailingPath = failingPath.has(node.id);
-  const connector: CSSProperties = { ...styles.connector, background: onFailingPath && guide ? guide : GUIDE };
-  const children: CSSProperties = { ...styles.children, borderLeftColor: onFailingPath && guide ? guide : GUIDE };
+  const isRootCause = node.id === rootCauseId;
+  const onRootCausePath = rootCausePath.has(node.id);
+  const connector: CSSProperties = { ...styles.connector, background: onRootCausePath && guide ? guide : GUIDE };
+  const children: CSSProperties = { ...styles.children, borderLeftColor: onRootCausePath && guide ? guide : GUIDE };
   // The node's own reason and message are shown by the Warning event callout when an event carries the same text.
   const shownByEvent = warnings.some(
     (event) => (event.reason ?? 'Warning') === node.reason && (event.message ?? event.reason) === node.message
@@ -182,7 +199,7 @@ function TraceNodeItem({ node, root = false, defaultOpen, failingPath, failingLe
     <li style={styles.item} data-node-id={node.id} data-status={node.status}>
       {!root && <span aria-hidden="true" style={connector} />}
       <div style={styles.itemBody}>
-        <div className="xpt-node-card" style={{ ...styles.nodeCard, ...(isFailingLeaf ? rootCauseCard(node.status) : undefined) }}>
+        <div className="xpt-node-card" style={{ ...styles.nodeCard, ...(isRootCause ? rootCauseCard(node.status) : undefined) }}>
           <div style={styles.nodeRow}>
             {isLeaf ? (
               <span style={styles.toggleSpacer} aria-hidden="true" />
@@ -213,7 +230,7 @@ function TraceNodeItem({ node, root = false, defaultOpen, failingPath, failingLe
             )}
             <ConditionChip name="Ready" status={node.ready} />
             <ConditionChip name="Synced" status={node.synced} />
-            {isFailingLeaf && (
+            {isRootCause && (
               <span style={{ ...styles.rootCause, background: statusColors[node.status].accent }}>
                 Root cause
               </span>
@@ -234,9 +251,9 @@ function TraceNodeItem({ node, root = false, defaultOpen, failingPath, failingLe
               <TraceNodeItem
                 key={child.id}
                 node={child}
-                defaultOpen={failingPath.has(child.id)}
-                failingPath={failingPath}
-                failingLeafId={failingLeafId}
+                defaultOpen={rootCausePath.has(child.id)}
+                rootCausePath={rootCausePath}
+                rootCauseId={rootCauseId}
                 guide={guide}
                 toggled={toggled}
                 onToggle={onToggle}
@@ -281,12 +298,46 @@ function Chevron({ direction }: { direction: 'left' | 'right' | 'down' }) {
   );
 }
 
+/**
+ * The sentence of the callout for a root that is not Ready while nothing in
+ * its trace is a callout status: it names the state the root is in
+ * (`Progressing`, `Paused` or `Unknown`) and says that nothing below it needs
+ * attention.
+ */
+function pendingCallout(root: RolledUpNode): ReactElement {
+  const composite = (
+    <strong>
+      {root.kind}/{root.name}
+    </strong>
+  );
+  switch (root.nodeStatus) {
+    case 'Paused':
+      return (
+        <>
+          <strong>Not Ready yet.</strong> Reconciliation of {composite} is paused, so nothing changes until it is resumed.
+        </>
+      );
+    case 'Unknown':
+      return (
+        <>
+          <strong>Status unknown.</strong> {composite} has no Ready condition yet, and nothing below it is failing, missing, not readable or being deleted.
+        </>
+      );
+    default:
+      return (
+        <>
+          <strong>Not Ready yet.</strong> {composite} is still being reconciled, and nothing below it is failing, missing, not readable or being deleted.
+        </>
+      );
+  }
+}
+
 /** The callout at the top of the page: a white card with a 4px accent bar in the colour of the status it explains. */
 function calloutStyle(status: NodeStatus): CSSProperties {
   return { ...styles.callout, borderLeftColor: statusColors[status].accent };
 }
 
-/** The tree card of the deepest failing leaf: a semantic border on a tint light enough for its badges to keep their own. */
+/** The tree card of the root cause: a semantic border on a tint light enough for its badges to keep their own. */
 function rootCauseCard(status: NodeStatus): CSSProperties {
   return { borderColor: statusColors[status].border, background: ROOT_CAUSE_TINT[status] };
 }
@@ -294,7 +345,7 @@ function rootCauseCard(status: NodeStatus): CSSProperties {
 /** The tree guide line between two nodes. */
 const GUIDE = '#cbd5e1';
 
-/** The guide line along the failing path, in a rose, amber or violet lighter than the accent bar of the callout. */
+/** The guide line along the root cause path, in a rose, amber or violet lighter than the accent bar of the callout. */
 const GUIDE_HIGHLIGHT: Record<NodeStatus, string> = {
   failing: '#fb7185',
   missing: '#fbbf24',
