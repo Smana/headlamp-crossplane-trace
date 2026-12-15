@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildTrace, nodeId } from './build';
 import { isFailingStatus, nodeHealth, rollup, statusSeverity } from './rollup';
 import type { K8sCondition, K8sEvent, K8sObject, TraceNode } from './types';
 import type { NodeStatus, RolledUpNode } from './rollup';
 
-const FIXTURES_DIR = new URL('../../fixtures/', import.meta.url);
+const FIXTURES_DIR = join(import.meta.dirname, '../../fixtures/');
 
 interface Fixture {
   description: string;
@@ -14,7 +15,7 @@ interface Fixture {
 }
 
 function loadFixture(file: string): Fixture {
-  return JSON.parse(readFileSync(new URL(file, FIXTURES_DIR), 'utf8')) as Fixture;
+  return JSON.parse(readFileSync(join(FIXTURES_DIR, file), 'utf8')) as Fixture;
 }
 
 const ROOT_ID = nodeId('platform.example.io/v1alpha1', 'App', 'demo', 'demo-app');

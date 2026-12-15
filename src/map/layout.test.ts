@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildTrace } from '../trace/build';
 import { rollup } from '../trace/rollup';
@@ -13,7 +14,7 @@ interface Fixture {
 }
 
 function graphOf(file: string): CrossplaneMapGraph {
-  const fixture = JSON.parse(readFileSync(new URL(`../../fixtures/${file}`, import.meta.url), 'utf8')) as Fixture;
+  const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '../../fixtures', file), 'utf8')) as Fixture;
   const root = fixture.objects.find((object) => object.kind === 'App') ?? fixture.objects[0];
   return buildMapGraph([rollup(buildTrace(root, fixture.objects, fixture.events))]);
 }

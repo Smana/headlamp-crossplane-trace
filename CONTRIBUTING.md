@@ -27,7 +27,8 @@ npm run tsc             # typecheck, no emit
 npm run lint            # ESLint, zero warnings allowed
 npm run test            # Vitest, including a smoke test over fixtures/*.json
 npm run storybook-build # static Storybook in storybook-static/
-npm run build           # the Headlamp plugin bundle in dist/main.js and its manifest in dist/package.json
+npm run build           # the Headlamp plugin bundle in dist/main.js
+npm run package         # the plugin tarball for Headlamp's plugins directory
 ```
 
 ## Developing the UI
@@ -42,8 +43,8 @@ Storybook then runs on <http://localhost:6006>. The stories live directly in `.s
 for each of the composite resource list, the trace page and the map source, and each set has one
 story per fixture: `Healthy`, `FailingManaged` and `MissingRef`.
 
-To try the plugin against a real cluster, run `npm run build` and install `dist/main.js` as
-described in the [README](README.md#install).
+To try the plugin against a real cluster, run `npm run start` to rebuild on every change, and
+install the plugin as described in the [README](README.md#install).
 
 ## Architecture
 
