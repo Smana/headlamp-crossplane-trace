@@ -3,6 +3,7 @@
 **Trace any Crossplane v2 composite resource in Headlamp — find the deepest failing managed resource in one click.**
 
 [![CI](https://github.com/Smana/headlamp-crossplane-trace/actions/workflows/ci.yaml/badge.svg)](https://github.com/Smana/headlamp-crossplane-trace/actions/workflows/ci.yaml)
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/headlamp-crossplane-trace)](https://artifacthub.io/packages/headlamp/headlamp-crossplane-trace/headlamp-crossplane-trace)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Crossplane](https://img.shields.io/badge/Crossplane-v2-55BBDD)](https://docs.crossplane.io/latest/concepts/composition/)
 [![Headlamp](https://img.shields.io/badge/Headlamp-plugin-00B9E4)](https://headlamp.dev/)
@@ -119,6 +120,37 @@ shows it: open **Settings → Plugins** in Headlamp, find *Crossplane Trace* in 
 choose **Install**. Headlamp downloads the archive, checks its `headlamp/plugin/archive-checksum`,
 and unpacks it into the plugins directory under the plugin's name.
 
+### In-cluster (Helm / Flux)
+
+For in-cluster Headlamp deployments using the official Headlamp Helm chart, unpack the release tarball in an `initContainer` into `/build/plugins`:
+
+```yaml
+config:
+  pluginsDir: /build/plugins
+
+initContainers:
+  - name: crossplane-trace-plugin
+    image: curlimages/curl:8.24.0
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /build/plugins
+        curl -fsSL https://github.com/Smana/headlamp-crossplane-trace/releases/download/v0.2.1/headlamp-crossplane-trace-0.2.1.tar.gz | tar -xz -C /build/plugins
+    volumeMounts:
+      - name: headlamp-plugins
+        mountPath: /build/plugins
+
+volumeMounts:
+  - name: headlamp-plugins
+    mountPath: /build/plugins
+
+volumes:
+  - name: headlamp-plugins
+    emptyDir: {}
+```
+
 ### Manually
 
 To install a release tarball, or one you built yourself, into Headlamp's plugins directory:
@@ -187,10 +219,9 @@ Open Headlamp and select **Crossplane** in the sidebar. The plugin registers two
 
 ### Permissions
 
-The plugin shows whatever the user it runs as may read. For a complete trace, that user needs to
-list `CompositeResourceDefinition`s (in the `apiextensions.crossplane.io` API group), the
-composite and composed kinds the traces visit, and `Event`s. Whatever it may not list is reported on the page as not readable, with the error from
-the API server.
+The plugin shows whatever the user it runs as may read. For a complete trace, that user needs read-only (`get`, `list`, `watch`) access to `CompositeResourceDefinition`s (in `apiextensions.crossplane.io`), the composite and composed kinds the traces visit, and `Event`s. Whatever it may not list is reported on the page as *not readable*, with the error from the API server.
+
+A starter read-only `ClusterRole` manifest is provided in [`docs/rbac.yaml`](docs/rbac.yaml).
 
 ## Development
 
