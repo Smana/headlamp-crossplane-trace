@@ -22,7 +22,9 @@ same bundle works with any Crossplane v2 installation and any composition.
 
 ## Demo & Screenshots
 
-> **Live screencast (10 s, Headlamp v0.45 on GKE):** [Watch / download `docs/media/headlamp-v0.2-demo.mp4`](docs/media/headlamp-v0.2-demo.mp4) (also embedded in the [Built with Maku case study](https://maku.build/docs/use/built-with-maku/)) — walks through dynamic XRD discovery in dark mode, URL-synced filters, the trace page with **Copy CLI**, and the native Headlamp Map source.
+![Live demo of headlamp-crossplane-trace v0.2.1 in Headlamp](docs/images/headlamp-v0.2-demo.gif)
+
+> Full-resolution MP4 (10 s, Headlamp v0.45 on GKE): [`docs/media/headlamp-v0.2-demo.mp4`](docs/media/headlamp-v0.2-demo.mp4) (also embedded in the [Built with Maku case study](https://maku.build/docs/use/built-with-maku/)).
 
 ### Composite Resource List in Headlamp (dark mode, live Crossplane v2 cluster)
 
