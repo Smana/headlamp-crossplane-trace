@@ -1,26 +1,35 @@
 # Artifact Hub package metadata for the Headlamp plugin.
 # https://artifacthub.io/docs/topics/metadata/headlamp-plugin/
-#
-# The archive URL and checksum are templates. `scripts/checksum.sh --update` replaces the
-# checksum with the one of the tarball built by `npm run package` at release time; the URL
-# follows the GitHub Release of the same version.
 version: "0.2.1"
 name: headlamp-crossplane-trace
 displayName: Crossplane Trace
-createdAt: "" # Set by Artifact Hub on first import
+createdAt: "2026-12-15T20:38:00Z"
 description: >-
   Trace any Crossplane v2 composite resource in Headlamp: list every composite with the failing
-  ones first, and follow one click down to the deepest managed resource that is not Ready, with
-  the reason, the Warning events and the path to it.
+  ones first, follow one click down to the deepest managed resource that is not Ready, and
+  visualize Crossplane resources in Headlamp's built-in Map.
 license: Apache-2.0
-logoURL: "" # Optional: URL of a square PNG logo, for example the repository's social preview
+logoURL: https://raw.githubusercontent.com/cncf/artwork/main/projects/crossplane/icon/color/crossplane-icon-color.svg
 homeURL: https://github.com/Smana/headlamp-crossplane-trace
 readmeURL: https://raw.githubusercontent.com/Smana/headlamp-crossplane-trace/main/README.md
 installURL: https://github.com/Smana/headlamp-crossplane-trace#install
+keywords:
+  - crossplane
+  - headlamp
+  - kubernetes
+  - tracing
+  - topology
+  - platform-engineering
+links:
+  - name: Source
+    url: https://github.com/Smana/headlamp-crossplane-trace
+  - name: Case Study
+    url: https://maku.build/docs/use/built-with-maku/
+maintainers:
+  - name: Smana
+    email: smaine.kahlouch@ogenki.io
 annotations:
   headlamp/plugin/version-compat: ">=0.45"
   headlamp/plugin/distro-compat: app,in-cluster,web,docker-desktop
-  # Template: the GitHub Release asset of this version.
   headlamp/plugin/archive-url: https://github.com/Smana/headlamp-crossplane-trace/releases/download/v0.2.1/headlamp-crossplane-trace-0.2.1.tar.gz
-  # Template: replaced by `scripts/checksum.sh --update` with `sha256:<hex>` of the released tarball.
-  headlamp/plugin/archive-checksum: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  headlamp/plugin/archive-checksum: sha256:a47f04d6f5db02d650f22854958311ba8bd5c0c83b1825dbd5d9a49125905b42

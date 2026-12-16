@@ -1,0 +1,37 @@
+# Minimal read-only ClusterRole for tracing Crossplane v2 composite resources in Headlamp.
+#
+# Bind this ClusterRole to the user, group, or ServiceAccount that authenticates to Headlamp.
+# Replace `cloud.example.io` (or add additional API groups) with the groups of your own
+# Crossplane v2 XRDs and managed resources, or use `*` for cluster-wide read-only tracing.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: headlamp-crossplane-trace-reader
+  labels:
+    app.kubernetes.io/part-of: headlamp-crossplane-trace
+rules:
+  # Discover all Crossplane v2 CompositeResourceDefinitions dynamically
+  - apiGroups: ["apiextensions.crossplane.io"]
+    resources: ["compositeresourcedefinitions"]
+    verbs: ["get", "list", "watch"]
+  # Read Warning & Normal events attached to traced resources
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+  # Read your composite resources (replace with your XRD API group(s))
+  - apiGroups: ["cloud.example.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  # Read common composed Kubernetes resources (add provider API groups such as *.upbound.io as needed)
+  - apiGroups: ["", "apps", "autoscaling", "networking.k8s.io", "gateway.networking.k8s.io"]
+    resources:
+      - configmaps
+      - deployments
+      - horizontalpodautoscalers
+      - httproutes
+      - ingresses
+      - pods
+      - serviceaccounts
+      - services
+      - statefulsets
+    verbs: ["get", "list", "watch"]
