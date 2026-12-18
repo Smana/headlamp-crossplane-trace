@@ -386,4 +386,4 @@ problem, see [SECURITY.md](SECURITY.md).
 
 ## Credits
 
-Built and maintained with [Maku](https://maku.build).
+Built and maintained with [Maku](https://maku.build). Read the [Built with Maku case study](https://maku.build/docs/use/built-with-maku/) to see how it was built.
