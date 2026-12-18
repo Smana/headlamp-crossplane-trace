@@ -23,7 +23,7 @@ function loadFixture(file: string): Fixture {
 
 describe('fixtures', () => {
   it('ships the Crossplane v2 scenarios, including a cluster-scoped composite', () => {
-    expect(fixtureFiles()).toEqual(['cluster-xr.json', 'failing-managed.json', 'healthy.json', 'missing-ref.json']);
+    expect(fixtureFiles()).toEqual(['cluster-xr.json', 'diagnose-readiness.json', 'failing-managed.json', 'healthy.json', 'missing-ref.json']);
   });
 
   it.each(fixtureFiles())('%s parses and has a non-empty objects array', (file) => {

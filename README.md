@@ -252,7 +252,7 @@ builds the bundle with the toolchain's config and loads it the way Headlamp does
 
 ### Fixtures
 
-`fixtures/` holds four object sets, each with a `description`, the cluster `objects` and any
+`fixtures/` holds five object sets, each with a `description`, the cluster `objects` and any
 `events`. Three describe the same namespaced composite resource, the `App` named `demo-app` in
 namespace `demo`, with four references:
 
@@ -262,6 +262,9 @@ namespace `demo`, with four references:
 - `cluster-xr.json`: a cluster-scoped composite (`ClusterApp`) whose references carry a
   `namespace`, composing resources in two namespaces and one cluster-scoped resource; the
   `ConfigMap` it references in `demo-db` is missing from the object set.
+- `diagnose-readiness.json`: composites and a managed resource whose status misleads (a Ready
+  composed resource listed as unready, a stale status, an open watch circuit), each next to a
+  counterpart that triggers no rule; read by the unit tests only.
 
 Both `Namespaced` and `Cluster` composite kinds are traced through `spec.crossplane.resourceRefs`:
 a composed resource of a namespaced composite is looked up in the composite's namespace, and one of
