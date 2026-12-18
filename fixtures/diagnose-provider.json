@@ -1,0 +1,75 @@
+{
+  "description": "Crossplane v2 composite whose composed Bucket fails on the provider side: its ProviderConfig is missing, its Provider is not healthy, its definition is not established and its external create call failed. The ManagedResourceDefinition and the Provider are not trace nodes: the diagnosis rules get them through DiagnosisContext.relatedObjects.",
+  "objects": [
+    {
+      "apiVersion": "platform.example.io/v1alpha1",
+      "kind": "App",
+      "metadata": { "name": "demo-app", "namespace": "demo" },
+      "spec": {
+        "crossplane": {
+          "resourceRefs": [{ "apiVersion": "storage.example.org/v1beta1", "kind": "Bucket", "name": "demo-bucket" }]
+        }
+      }
+    },
+    {
+      "apiVersion": "storage.example.org/v1beta1",
+      "kind": "Bucket",
+      "metadata": { "name": "demo-bucket", "namespace": "demo" },
+      "spec": { "providerConfigRef": { "name": "demo-config" } },
+      "status": {
+        "conditions": [
+          {
+            "type": "LastAsyncOperation",
+            "status": "False",
+            "reason": "ApplyFailure",
+            "message": "apply failed: create failed: 403 InvalidClientTokenId: The security token included in the request is invalid"
+          },
+          {
+            "type": "Synced",
+            "status": "False",
+            "reason": "ReconcileError",
+            "message": "connect failed: cannot get ProviderConfig \"demo-config\": not found"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apiextensions.crossplane.io/v1",
+      "kind": "ManagedResourceDefinition",
+      "metadata": { "name": "buckets.storage.example.org" },
+      "spec": { "state": "Active", "names": { "kind": "Bucket", "plural": "buckets" } },
+      "status": {
+        "conditions": [{ "type": "Established", "status": "False", "reason": "NotEstablished", "message": "CRD is not established" }]
+      }
+    },
+    {
+      "apiVersion": "pkg.crossplane.io/v1",
+      "kind": "Provider",
+      "metadata": { "name": "storage-provider" },
+      "status": {
+        "conditions": [
+          { "type": "Installed", "status": "True", "reason": "Installed" },
+          {
+            "type": "Healthy",
+            "status": "False",
+            "reason": "UnhealthyRevision",
+            "message": "The ProviderRevision storage-provider-8f7d2c1a is unhealthy: health check timed out"
+          },
+          { "type": "RuntimeActive", "status": "False", "reason": "AwaitingActivation" }
+        ]
+      }
+    }
+  ],
+  "events": [
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "metadata": { "name": "demo-bucket.17", "namespace": "demo" },
+      "involvedObject": { "apiVersion": "storage.example.org/v1beta1", "kind": "Bucket", "name": "demo-bucket", "namespace": "demo" },
+      "type": "Warning",
+      "reason": "CannotCreateExternalResource",
+      "message": "create failed: 403 InvalidClientTokenId: The security token included in the request is invalid",
+      "lastTimestamp": "2026-12-18T07:40:00Z"
+    }
+  ]
+}
