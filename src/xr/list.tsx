@@ -127,6 +127,21 @@ export function CompositeResourceListView({
           ))}
         </Box>
       </Box>
+      {hiddenReady > 0 && (
+        // The setting hides rows the user may not know about: say how many, and offer to show them.
+        <Alert
+          severity="info"
+          role="status"
+          action={
+            <Button color="inherit" size="small" onClick={() => write({ ...filter, statuses: [...STATUSES_WORST_FIRST] })}>
+              Show Ready
+            </Button>
+          }
+          sx={styles.notice}
+        >
+          {hiddenReady} Ready {plural(hiddenReady, 'composite resource is', 'composite resources are')} hidden by the plugin setting.
+        </Alert>
+      )}
       {skippedLegacyCluster.length > 0 && (
         <Alert severity="info" role="status" sx={styles.notice}>
           Not traced: the {plural(skippedLegacyCluster.length, 'definition', 'definitions')} {listNames(skippedLegacyCluster.map(skippedName))}{' '}
@@ -198,27 +213,18 @@ export function CompositeResourceListView({
                 </option>
               ))}
             </TextField>
-            {filtered && (
+            {(filtered || hiddenReady > 0) && (
               <>
                 <Typography component="span" variant="body2" aria-live="polite" sx={styles.counter}>
                   Showing {shown.length} of {sorted.length}
                 </Typography>
-                <Button size="small" onClick={() => write(NO_FILTER)}>
-                  Clear filters
-                </Button>
+                {filtered && (
+                  <Button size="small" onClick={() => write(NO_FILTER)}>
+                    Clear filters
+                  </Button>
+                )}
               </>
             )}
-          </Box>
-        )}
-        {hiddenReady > 0 && (
-          // The setting hides rows the user may not know about: say how many, and offer to show them.
-          <Box role="status" aria-label="Hidden Ready composite resources" sx={styles.hidden}>
-            <Typography component="span" variant="body2">
-              {hiddenReady} Ready {plural(hiddenReady, 'composite resource is', 'composite resources are')} hidden by the plugin setting.
-            </Typography>
-            <Button size="small" onClick={() => write({ ...filter, statuses: [...STATUSES_WORST_FIRST] })}>
-              Show Ready
-            </Button>
           </Box>
         )}
         {(sorted.length > 0 || loading) && (
@@ -259,14 +265,15 @@ export function CompositeResourceListView({
             No composite resources found.
           </Typography>
         )}
-        {!loading && sorted.length > 0 && shown.length === 0 && hiddenReady < sorted.length && (
-          // Rows exist but the filter hides them all: offer to clear it, not the message of a cluster without composites.
+        {!loading && sorted.length > 0 && shown.length === 0 && (
+          // Rows exist but none is shown: offer to clear the filter, or to show the Ready ones the setting hides,
+          // not the message of a cluster without composites.
           <Box sx={styles.emptyFilter}>
             <Typography component="p" sx={styles.emptyText}>
-              No composite resources match the current filters.
+              {filtered ? 'No composite resources match the current filters.' : 'Every composite resource is Ready, and hidden by the plugin setting.'}
             </Typography>
-            <Button size="small" onClick={() => write(NO_FILTER)}>
-              Clear filters
+            <Button size="small" onClick={() => write(filtered ? NO_FILTER : { ...filter, statuses: [...STATUSES_WORST_FIRST] })}>
+              {filtered ? 'Clear filters' : 'Show Ready'}
             </Button>
           </Box>
         )}

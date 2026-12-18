@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { Box, FormControlLabel, Switch, TextField, Typography } from '@mui/material';
+import type { ConfigStore } from '@kinvolk/headlamp-plugin/lib/plugin/configStore';
 import type { PluginSettingsDetailsProps } from '@kinvolk/headlamp-plugin/lib/plugin/registry';
 import { hasRegisterPluginSettings, type HeadlampRegistry } from '../headlamp/capabilities';
 import { DEFAULT_STUCK_THRESHOLD_MS } from '../trace/status';
@@ -66,8 +67,8 @@ export function stuckThresholdMs(settings: CrossplanePluginSettings): number {
   return normalizePluginSettings(settings).stuckThresholdMinutes * MS_PER_MINUTE;
 }
 
-/** The SDK's `ConfigStore` of this plugin's settings, as the SDK declares it. Its module is never evaluated here: it needs Headlamp's store. */
-type SdkConfigStore = import('@kinvolk/headlamp-plugin/lib/plugin/configStore').ConfigStore<CrossplanePluginSettings>;
+/** The SDK's `ConfigStore` of this plugin's settings, as the SDK declares it. Only its type is imported: the module itself is never evaluated here, as it needs Headlamp's store. */
+type SdkConfigStore = ConfigStore<CrossplanePluginSettings>;
 
 /**
  * Headlamp's `ConfigStore` for the plugin's settings, or `null` outside
@@ -77,13 +78,13 @@ type SdkConfigStore = import('@kinvolk/headlamp-plugin/lib/plugin/configStore').
  */
 function headlampConfigStore(): Pick<SdkConfigStore, 'get' | 'set' | 'useConfig'> | null {
   const lib: unknown = Reflect.get(globalThis, 'pluginLib');
-  const ConfigStore = typeof lib === 'object' && lib !== null ? Reflect.get(lib, 'ConfigStore') : undefined;
-  if (typeof ConfigStore !== 'function') {
+  const constructor = typeof lib === 'object' && lib !== null ? Reflect.get(lib, 'ConfigStore') : undefined;
+  if (typeof constructor !== 'function') {
     return null;
   }
   try {
     // Narrows the type: the SDK's own constructor, checked to be a function above.
-    return new (ConfigStore as typeof SdkConfigStore)(PLUGIN_ID);
+    return new (constructor as typeof ConfigStore<CrossplanePluginSettings>)(PLUGIN_ID);
   } catch {
     // A library whose ConfigStore cannot be built, as one without a Redux store, gives the in-memory settings.
     return null;
@@ -103,7 +104,7 @@ function subscribeMemory(listener: () => void): () => void {
 
 /** The in-memory settings, as a hook: the defaults until `saveCrossplaneSettings` runs, then what it saved. */
 function useMemorySettings(): unknown {
-  return useSyncExternalStore(subscribeMemory, () => memorySettings);
+  return useSyncExternalStore(subscribeMemory, () => memorySettings, () => memorySettings);
 }
 
 /**
