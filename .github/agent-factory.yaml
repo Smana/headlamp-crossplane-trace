@@ -7,6 +7,6 @@ mergePolicies:
     allowedFiles: ['^(README|CONTRIBUTING|SECURITY)\.md$']
     maxModifiedLines: 100
   - name: docs-links
-    mode: live
+    mode: shadow
     allowedFiles: ['^README\.md$']
     maxModifiedLines: 4
