@@ -9,4 +9,4 @@ mergePolicies:
   - name: docs-links
     mode: live
     allowedFiles: ['^README\.md$']
-    maxModifiedLines: 5
+    maxModifiedLines: 10
