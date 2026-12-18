@@ -4,8 +4,7 @@ import type { Glance, IconDefinition } from '@kinvolk/headlamp-plugin/lib/compon
 import type { MapSource } from '../headlamp-ext.d';
 import { hasRegisterKindIcon, hasRegisterKubeObjectGlance, hasRegisterMapSource, type HeadlampRegistry } from '../headlamp/capabilities';
 import { buildTrace, nodeId } from '../trace/build';
-import { rollup, type NodeStatus, type RolledUpNode, type RootCause } from '../trace/rollup';
-import type { NodeStatus as ModelStatus } from '../trace/status';
+import { rollup, type NodeStatus, type RolledUpNode } from '../trace/rollup';
 import type { K8sObject } from '../trace/types';
 import {
   currentCluster,
@@ -16,9 +15,20 @@ import {
   type HeadlampApiProxy,
   type HeadlampPluginLib,
 } from '../xr/headlamp';
-import { loadSnapshot, type ClusterSnapshot } from '../xr/loader';
+import { XRD_GROUP, XRD_KIND, loadSnapshot, type ClusterSnapshot } from '../xr/loader';
 import { buildMapGraph, type CrossplaneMapNode } from '../map/source';
-import { filterFailingPaths, rootCauseSummary, statusEdges, type CrossplaneGraphEdgeData, type CrossplaneMapNodeData } from './map-helpers';
+import {
+  apiGroupVersion,
+  discoveredCrossplaneKinds,
+  filterFailingPaths,
+  nodeData,
+  registerKindIcons,
+  rootCauseSummary,
+  statusEdges,
+  type CrossplaneGraphNodeData,
+} from './map-helpers';
+
+export { apiGroupVersion, type CrossplaneGraphNodeData, type CrossplaneGraphEdgeData } from './map-helpers';
 
 /**
  * The map source Headlamp's map draws: `{ id, label, icon, useData }`, the
@@ -36,12 +46,6 @@ import { filterFailingPaths, rootCauseSummary, statusEdges, type CrossplaneGraph
 /** The SDK's registry module: the `registerMapSource` the source is registered through. */
 type RegistryModule = typeof import('@kinvolk/headlamp-plugin/lib/plugin/registry');
 
-/** The id Headlamp knows the source by. */
-export const MAP_SOURCE_ID = 'crossplane';
-
-/** The label Headlamp's map lists the source under. */
-export const MAP_SOURCE_LABEL = 'Crossplane';
-
 /**
  * The status of a map node, for the map's badge: Headlamp's `GraphNodeStatus`
  * mapped from the rolled-up status of `src/trace/rollup.ts`. Headlamp's own
@@ -53,20 +57,6 @@ export function graphNodeStatus(status: NodeStatus): GraphNodeStatus {
     return 'success';
   }
   return status === 'unknown' ? 'warning' : 'error';
-}
-
-/** What a node carries in Headlamp's `GraphNode.data`: the trace's description of the object, with the nine-state status beside the v0.1 one. */
-export interface CrossplaneGraphNodeData extends CrossplaneMapNode {
-  /** The nine-state status of `src/trace/status.ts`, rolled up from the object and its children. */
-  nodeStatus: ModelStatus;
-  /** Whether that status describes an older spec than the object's. */
-  stale: boolean;
-  /**
-   * The deepest node of this one's subtree that needs the user's attention,
-   * when something below or at it does; absent otherwise. The glance reads
-   * its one-line summary.
-   */
-  rootCause?: RootCause;
 }
 
 /** What the source's `useData` resolves to once loaded. */
@@ -163,17 +153,6 @@ function graphNode(
     ...(kubeObject ? { kubeObject } : {}),
     data,
   };
-}
-
-/**
- * The API group and version of an object's `apiVersion`: `group/version`
- * gives both, and the core group's `v1` alone gives the empty group.
- */
-export function apiGroupVersion(apiVersion: string): { group: string; version: string } {
-  const slash = apiVersion.indexOf('/');
-  return slash === -1
-    ? { group: '', version: apiVersion }
-    : { group: apiVersion.slice(0, slash), version: apiVersion.slice(slash + 1) };
 }
 
 /**
@@ -299,29 +278,12 @@ function useCrossplaneMapGraph(
   return graph;
 }
 
-/** The members of Headlamp's plugin library the map source loads through: the API, and what wraps a node's object with a Headlamp class. */
-type MapSourceLibrary = Pick<HeadlampPluginLib, 'ApiProxy' | 'K8s' | 'Utils'>;
-
 /**
- * Creates the map source: `{ id, label, icon, useData }`, the shape Headlamp's
- * map loads. The graph is loaded when the map calls `useData`, and once: the
- * source keeps the same `load` for every call. Each node's object is wrapped
- * as a real Headlamp `KubeObject` from `lib.K8s` (`headlampKubeObjectWrapper`),
- * for the cluster Headlamp is on (`lib.Utils`); a library without `K8s` gives
- * nodes without one, which the map draws without a details drawer.
+ * The members of Headlamp's plugin library the map source reads: the API, and
+ * what wraps a node's object with a Headlamp class. `registerKindIcon` is read
+ * when the library offers it, for the kinds the map discovers.
  */
-export function createCrossplaneMapSource(lib: MapSourceLibrary, options: MapSourceOptions = {}): MapSource {
-  const load = () => loadCrossplaneMapSnapshot(lib.ApiProxy);
-  const failingPathsOnly = options.failingPathsOnly ?? false;
-  return {
-    id: failingPathsOnly ? FAILING_PATHS_SOURCE_ID : MAP_SOURCE_ID,
-    label: failingPathsOnly ? FAILING_PATHS_SOURCE_LABEL : MAP_SOURCE_LABEL,
-    icon: mapSourceIcon(),
-    useData() {
-      return useCrossplaneMapGraph(load, lib, failingPathsOnly);
-    },
-  };
-}
+export type MapSourceLibrary = Pick<HeadlampPluginLib, 'ApiProxy' | 'K8s' | 'Utils'> & Partial<Pick<RegistryModule, 'registerKindIcon'>>;
 
 /** What the source is asked for: the whole graph, or its failing paths alone. */
 export interface MapSourceOptions {
@@ -333,17 +295,64 @@ export interface MapSourceOptions {
   failingPathsOnly?: boolean;
 }
 
+/** The id Headlamp knows the complete source by. */
+export const MAP_SOURCE_ID = 'crossplane';
+
+/** The label Headlamp's map lists the complete source under. */
+export const MAP_SOURCE_LABEL = 'Crossplane';
+
 /** The id Headlamp knows the failing-paths source by. */
 export const FAILING_PATHS_SOURCE_ID = 'crossplane-failing-paths';
 
 /** The label Headlamp's map lists the failing-paths source under. */
 export const FAILING_PATHS_SOURCE_LABEL = 'Crossplane (failing paths only)';
+
 /**
- * Registers the map source with Headlamp's `registerMapSource`, and returns
- * it. Beside it, in the same call, the plugin registers the kind icons of the
- * Crossplane kinds (`registerCrossplaneKindIcons`) and the glance of its
- * resources (`registerCrossplaneGlance`), each only where the Headlamp offers
- * the function (`hasRegisterKindIcon`, `hasRegisterKubeObjectGlance`).
+ * Creates a map source: `{ id, label, icon, useData }`, the shape Headlamp's
+ * map loads. The graph is loaded when the map calls `useData`, and once: the
+ * source keeps the same `load` for every call. Each node's object is wrapped
+ * as a real Headlamp `KubeObject` from `lib.K8s` (`headlampKubeObjectWrapper`),
+ * for the cluster Headlamp is on (`lib.Utils`); a library without `K8s` gives
+ * nodes without one, which the map draws without a details drawer.
+ *
+ * With `failingPathsOnly`, the source draws what `filterFailingPaths` keeps
+ * of the graph: Headlamp's map picks what it draws by source, so a second
+ * source beside the complete one is how the map focuses on failing paths.
+ *
+ * When the library offers `registerKindIcon`, the Crossplane icon is given
+ * for each composite and managed resource kind the snapshot discovers
+ * (`discoveredCrossplaneKinds`), once per kind over the source's lifetime.
+ */
+export function createCrossplaneMapSource(lib: MapSourceLibrary, options: MapSourceOptions = {}): MapSource {
+  const failingPathsOnly = options.failingPathsOnly ?? false;
+  const registeredKinds = new Set<string>();
+  const registerKindIcon = typeof lib.registerKindIcon === 'function' ? lib.registerKindIcon : undefined;
+  const load = (): Promise<ClusterSnapshot> =>
+    loadCrossplaneMapSnapshot(lib.ApiProxy).then((snapshot) => {
+      if (registerKindIcon) {
+        registerKindIcons(registerKindIcon, CROSSPLANE_KIND_ICON, discoveredCrossplaneKinds(snapshot), registeredKinds);
+      }
+      return snapshot;
+    });
+  return {
+    id: failingPathsOnly ? FAILING_PATHS_SOURCE_ID : MAP_SOURCE_ID,
+    label: failingPathsOnly ? FAILING_PATHS_SOURCE_LABEL : MAP_SOURCE_LABEL,
+    icon: mapSourceIcon(),
+    useData() {
+      return useCrossplaneMapGraph(load, lib, failingPathsOnly);
+    },
+  };
+}
+
+/**
+ * Registers the map sources with Headlamp's `registerMapSource`, and returns
+ * the complete one: it, and the one that draws the failing paths only, an
+ * opt-in view listed beside the complete one in the map's choice of source.
+ * In the same call the plugin registers the kind icons of the Crossplane
+ * kinds (`registerCrossplaneKindIcons`, then the discovered ones as the graph
+ * loads) and the glance of its resources (`registerCrossplaneGlance`), each
+ * only where the Headlamp offers the function (`hasRegisterKindIcon`,
+ * `hasRegisterKubeObjectGlance`).
  *
  * A Headlamp whose library has no `registerMapSource` (checked with
  * `hasRegisterMapSource`, as every registration of this plugin is) or no
@@ -358,12 +367,12 @@ export function registerCrossplaneMapSource(registry: HeadlampRegistry): MapSour
   if (typeof registry !== 'object' || registry === null) {
     return null;
   }
-  // Both members are read as the SDK declares them, and checked before use.
+  // Every member is read as the SDK declares it, and checked before use.
   const { registerMapSource, ApiProxy, K8s, Utils } = registry as MapSourceLibrary & Pick<RegistryModule, 'registerMapSource'>;
   if (typeof registerMapSource !== 'function' || typeof ApiProxy?.request !== 'function') {
     return null;
   }
-  const library = { ApiProxy, K8s, Utils };
+  const library: MapSourceLibrary = { ApiProxy, K8s, Utils, registerKindIcon: registerKindIconOf(registry) };
   const source = createCrossplaneMapSource(library);
   registerMapSource(source);
   // The failing-paths view is opt-in: the source is listed beside the complete one, off by default.
@@ -373,76 +382,53 @@ export function registerCrossplaneMapSource(registry: HeadlampRegistry): MapSour
   return source;
 }
 
-/** The member of the library `registerKindIcon` is read as the SDK declares it. */
-type KindIconRegistry = Pick<RegistryModule, 'registerKindIcon'>;
-
-/** The member of the library `registerKubeObjectGlance` is read as the SDK declares it. */
-type GlanceRegistry = Pick<RegistryModule, 'registerKubeObjectGlance'>;
-
-/** The member of the library `registerKindIcon` is read as the SDK declares it. */
-type KindIconRegistry = Pick<RegistryModule, 'registerKindIcon'>;
-
-/** The member of the library `registerKubeObjectGlance` is read as the SDK declares it. */
-type GlanceRegistry = Pick<RegistryModule, 'registerKubeObjectGlance'>;
-
-/**
- * The API groups whose kinds get the Crossplane icon: the composite and
- * managed resource kinds are named by a cluster's own definitions, so they
- * cannot be listed in a plugin. Headlamp matches a kind icon by
- * `apiGroup/kind` first and by `kind` alone second (`registerKindIcon`), and a
- * registration whose `kind` is the wildcard `*` covers a group without naming
- * its kinds: every composite (`platform.example.io`-style groups) and every
- * managed resource (`*.crossplane.io`, `*.upbound.io`) is one of these groups.
- */
-export const CROSSPLANE_API_GROUPS: readonly string[] = ['crossplane.io', 'upbound.io', 'platform.example.io'];
-
-/** The icon of a Crossplane kind: the CNCF Crossplane logo in the colour of the text around it, the one the sidebar entry and the map source show. */
-const CROSSPLANE_KIND_ICON: IconDefinition = { icon: mapSourceIcon() };
-
-/**
- * Registers the icon of the Crossplane kinds with Headlamp's
- * `registerKindIcon`, gated by `hasRegisterKindIcon`: a Headlamp without the
- * function registers nothing, and nothing throws. Returns how many icons were
- * registered.
- *
- * Headlamp's `registerKindIcon(kind, definition, apiGroup?)` takes one kind at
- * a time and has no wildcard, and the composite and managed resource kinds are
- * named by the cluster's own definitions, which the plugin reads when the map
- * loads. The kinds are therefore registered as they are discovered, by
- * `kindIconRegistrations`, when the graph resolves; this function registers the
- * one kind every Crossplane installation has, `CompositeResourceDefinition`.
- */
-export function registerCrossplaneKindIcons(registry: HeadlampRegistry): number {
-  if (!hasRegisterKindIcon(registry)) {
-    return 0;
+/** The library's `registerKindIcon`, as the SDK declares it, in a Headlamp that offers the function; `undefined` otherwise. */
+function registerKindIconOf(registry: HeadlampRegistry): RegistryModule['registerKindIcon'] | undefined {
+  if (!hasRegisterKindIcon(registry) || typeof registry !== 'object' || registry === null) {
+    return undefined;
   }
-  // Narrows the type: `hasRegisterKindIcon` has already answered `false` for anything but an object.
-  if (typeof registry !== 'object' || registry === null) {
-    return 0;
-  }
-  const { registerKindIcon } = registry as KindIconRegistry;
-  if (typeof registerKindIcon !== 'function') {
-    return 0;
-  }
-  registerKindIcon('CompositeResourceDefinition', CROSSPLANE_KIND_ICON, 'apiextensions.crossplane.io');
-  return 1;
+  const { registerKindIcon } = registry as Partial<Pick<RegistryModule, 'registerKindIcon'>>;
+  return typeof registerKindIcon === 'function' ? registerKindIcon : undefined;
 }
+
+/** The library's `registerKubeObjectGlance`, as the SDK declares it, in a Headlamp that offers the function; `undefined` otherwise. */
+function registerKubeObjectGlanceOf(registry: HeadlampRegistry): RegistryModule['registerKubeObjectGlance'] | undefined {
+  if (!hasRegisterKubeObjectGlance(registry) || typeof registry !== 'object' || registry === null) {
+    return undefined;
+  }
+  const { registerKubeObjectGlance } = registry as Partial<Pick<RegistryModule, 'registerKubeObjectGlance'>>;
+  return typeof registerKubeObjectGlance === 'function' ? registerKubeObjectGlance : undefined;
+}
+
+/**
+ * Registers the icon of the composite resource definition, the one Crossplane
+ * kind every installation has, with Headlamp's `registerKindIcon`, gated by
+ * `hasRegisterKindIcon`: a Headlamp without the function registers nothing,
+ * and nothing throws. The composite and managed resource kinds are the
+ * cluster's own; the map source registers them as it discovers them
+ * (`createCrossplaneMapSource`). Returns whether an icon was registered.
+ */
+export function registerCrossplaneKindIcons(registry: HeadlampRegistry): boolean {
+  const registerKindIcon = registerKindIconOf(registry);
+  if (!registerKindIcon) {
+    return false;
+  }
+  registerKindIcon(XRD_KIND, CROSSPLANE_KIND_ICON, XRD_GROUP);
+  return true;
+}
+
+/** The id Headlamp knows the glance by. */
+export const GLANCE_ID = 'crossplane-trace';
 
 /**
  * Registers the glance of Crossplane resources with Headlamp's
  * `registerKubeObjectGlance`, gated by `hasRegisterKubeObjectGlance`: a
  * Headlamp without the function registers nothing, and nothing throws.
+ * Returns the glance, or `null` where none was registered.
  */
 export function registerCrossplaneGlance(registry: HeadlampRegistry): Glance | null {
-  if (!hasRegisterKubeObjectGlance(registry)) {
-    return null;
-  }
-  // Narrows the type: `hasRegisterKubeObjectGlance` has already answered `false` for anything but an object.
-  if (typeof registry !== 'object' || registry === null) {
-    return null;
-  }
-  const { registerKubeObjectGlance } = registry as GlanceRegistry;
-  if (typeof registerKubeObjectGlance !== 'function') {
+  const registerKubeObjectGlance = registerKubeObjectGlanceOf(registry);
+  if (!registerKubeObjectGlance) {
     return null;
   }
   const glance: Glance = { id: GLANCE_ID, component: CrossplaneGlance };
@@ -450,8 +436,11 @@ export function registerCrossplaneGlance(registry: HeadlampRegistry): Glance | n
   return glance;
 }
 
-/** The id Headlamp knows the glance by. */
-export const GLANCE_ID = 'crossplane-trace';
+/** What Headlamp passes a glance: the node it is drawn beside, as the SDK's `Glance['component']` declares it. */
+export type GlanceProps = Parameters<Glance['component']>[0];
+
+/** The icon of a Crossplane kind: the CNCF Crossplane logo in the colour of the text around it, the one the sidebar entry and the map source show. */
+const CROSSPLANE_KIND_ICON: IconDefinition = { icon: mapSourceIcon() };
 
 /**
  * The glance of a Crossplane node: its `Ready` and `Synced` conditions and
@@ -483,7 +472,7 @@ function condition(type: string, value: string | undefined): ReactNode {
 }
 
 /** The root cause line, when the node has one. */
-function summary(data: CrossplaneMapNodeData): ReactNode {
+function summary(data: CrossplaneGraphNodeData): ReactNode {
   const text = rootCauseSummary(data);
   if (text === undefined) {
     return null;

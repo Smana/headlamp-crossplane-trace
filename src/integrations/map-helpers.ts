@@ -1,19 +1,39 @@
 import type { GraphEdge, GraphNode, GraphNodeStatus } from '@kinvolk/headlamp-plugin/lib/components/resourceMap/graph/graphModel';
-import { statusRank, type NodeStatus as ModelStatus } from '../trace/status';
-import type { NodeStatus } from '../trace/rollup';
+import type { IconDefinition } from '@kinvolk/headlamp-plugin/lib/components/resourceMap/graphViewSlice';
+import type { K8sObject } from '../trace/types';
+import { worstStatus, type NodeStatus as ModelStatus } from '../trace/status';
+import type { NodeStatus, RootCause } from '../trace/rollup';
 import { statusColors } from '../ui/theme';
-import type { CrossplaneGraphNodeData } from './map';
+import type { CrossplaneMapNode } from '../map/source';
+import type { ClusterSnapshot } from '../xr/loader';
 
 /**
- * Pure helpers of the map source (`./map.ts`): the status an edge carries, the
- * graph cut down to its failing paths, and the summary the glance shows.
+ * Pure helpers of the map source (`./map.ts`): the data a node carries, the
+ * status an edge carries, the graph cut down to its failing paths, the
+ * summary the glance shows and the kinds of a snapshot that get the plugin's
+ * icon.
  *
- * They take Headlamp's `GraphNode` and `GraphEdge` types and read nothing but
- * what the map source put on them (`CrossplaneGraphNodeData`), so they import
- * the SDK for its types alone and call nothing of it. Nothing is mutated.
+ * They take Headlamp's `GraphNode`, `GraphEdge` and `IconDefinition` types and
+ * read nothing but what the map source put on them, so they import the SDK
+ * for its types alone and call nothing of it, no React included. Nothing is
+ * mutated, and no cluster is read.
  */
 
-/** The statuses an edge can carry, worst first: the rolled-up statuses of `src/trace/rollup.ts`, `missing` > `not-readable` > `failing` > `unknown` > `ready`. */
+/** What a node carries in Headlamp's `GraphNode.data`: the trace's description of the object, with the nine-state status beside the v0.1 one. */
+export interface CrossplaneGraphNodeData extends CrossplaneMapNode {
+  /** The nine-state status of `src/trace/status.ts`, rolled up from the object and its children. */
+  nodeStatus: ModelStatus;
+  /** Whether that status describes an older spec than the object's. */
+  stale: boolean;
+  /**
+   * The deepest node of this one's subtree that needs the user's attention,
+   * when something below or at it does; absent otherwise. The glance reads
+   * its one-line summary.
+   */
+  rootCause?: RootCause;
+}
+
+/** The statuses an edge can carry, worst first: the rolled-up statuses of `src/trace/rollup.ts`. */
 export const EDGE_STATUSES_WORST_FIRST: readonly NodeStatus[] = ['missing', 'not-readable', 'failing', 'unknown', 'ready'];
 
 /** What the map source puts in `GraphEdge.data`: the status of the edge, for whatever draws the graph. */
@@ -34,12 +54,6 @@ export interface CrossplaneGraphEdgeData extends Record<string, unknown> {
   strokeWidth: number;
   /** Whether the edge is dashed: one that leads to an object that is absent or cannot be read. */
   dashed: boolean;
-}
-
-/** The trace's description of a node, as the map source put it in `GraphNode.data`. */
-export interface CrossplaneMapNodeData extends CrossplaneGraphNodeData {
-  /** The rolled-up v0.1 status `buildMapGraph` gave the node. */
-  status: NodeStatus;
 }
 
 /** The part of a map graph the helpers read. */
@@ -73,15 +87,18 @@ export function edgeGraphNodeStatus(status: NodeStatus): GraphNodeStatus {
   return isFailingEdgeStatus(status) ? 'error' : status === 'unknown' ? 'warning' : 'success';
 }
 
-/** The trace's data of a node, when the node carries any: a node without it, as a Headlamp one of another source, reads as unknown. */
-export function nodeData(node: GraphNode): CrossplaneMapNodeData | undefined {
-  const data: unknown = node.data;
-  if (typeof data !== 'object' || data === null) {
-    return undefined;
+/** Whether `value` is the data the map source put on a node: a node without it, as a Headlamp one of another source, is not. */
+export function isCrossplaneNodeData(value: unknown): value is CrossplaneGraphNodeData {
+  if (typeof value !== 'object' || value === null) {
+    return false;
   }
-  const { status, nodeStatus } = data as Partial<Record<keyof CrossplaneMapNodeData, unknown>>;
-  // The two strings are what the map source writes; nothing here copies a Headlamp shape.
-  return typeof status === 'string' && typeof nodeStatus === 'string' ? (data as CrossplaneMapNodeData) : undefined;
+  const { status, nodeStatus } = value as Record<string, unknown>;
+  return typeof status === 'string' && typeof nodeStatus === 'string';
+}
+
+/** The trace's data of a node, when the node carries any. */
+export function nodeData(node: GraphNode): CrossplaneGraphNodeData | undefined {
+  return isCrossplaneNodeData(node.data) ? node.data : undefined;
 }
 
 /** The model status a v0.1 status stands for, for a node whose data names no nine-state status. */
@@ -103,12 +120,17 @@ export function edgeData(source: GraphNode, target: GraphNode): CrossplaneGraphE
   const sourceData = nodeData(source);
   const targetData = nodeData(target);
   const sourceStatus = sourceData?.status ?? 'unknown';
-  const targetStatus = sourceData === undefined ? targetData?.status ?? 'unknown' : (targetData?.status ?? 'unknown');
+  const targetStatus = targetData?.status ?? 'unknown';
   const status = worstEdgeStatus(sourceStatus, targetStatus);
-  const modelStatuses = [sourceData?.nodeStatus, targetData?.nodeStatus].filter(
-    (candidate): candidate is ModelStatus => candidate !== undefined
-  );
-  const nodeStatus = modelStatuses.length === 0 ? LEGACY_MODEL_STATUS[status] : modelStatuses.reduce(statusRank);
+  // The nine-state statuses in their own worst-first order, as the trace view ranks them.
+  const sourceModel = sourceData?.nodeStatus;
+  const targetModel = targetData?.nodeStatus;
+  const nodeStatus =
+    sourceModel === undefined
+      ? targetModel ?? LEGACY_MODEL_STATUS[status]
+      : targetModel === undefined
+        ? sourceModel
+        : worstStatus(sourceModel, targetModel);
   const failing = isFailingEdgeStatus(status);
   return {
     status,
@@ -122,16 +144,6 @@ export function edgeData(source: GraphNode, target: GraphNode): CrossplaneGraphE
   };
 }
 
-/** The edges of a graph, each carrying the data of the two nodes it connects. Pure: the edges are not mutated. */
-export function statusEdges(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): GraphEdge[] {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  return edges.map((edge) => {
-    const source = byId.get(edge.source);
-    const target = byId.get(edge.target);
-    return { ...edge, data: { ...(edge.data ?? {}), ...(source && target ? edgeData(source, target) : UNKNOWN_EDGE_DATA) } };
-  });
-}
-
 /** The data of an edge whose two ends are not both nodes of the graph. */
 const UNKNOWN_EDGE_DATA: CrossplaneGraphEdgeData = {
   status: 'unknown',
@@ -143,6 +155,25 @@ const UNKNOWN_EDGE_DATA: CrossplaneGraphEdgeData = {
   strokeWidth: 1.5,
   dashed: false,
 };
+
+/**
+ * The edges of a graph, each carrying in `data` the worst status of the two
+ * nodes it connects and how to draw it. An edge with an end that is not a
+ * node of the graph carries `unknown`. Pure: the edges are not mutated.
+ */
+export function statusEdges(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): GraphEdge[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return edges.map((edge) => {
+    const source = byId.get(edge.source);
+    const target = byId.get(edge.target);
+    return { ...edge, data: { ...(edge.data ?? {}), ...(source && target ? edgeData(source, target) : UNKNOWN_EDGE_DATA) } };
+  });
+}
+
+/** The data of an edge, as `statusEdges` wrote it. */
+export function edgeDataOf(edge: GraphEdge): CrossplaneGraphEdgeData {
+  return edge.data as CrossplaneGraphEdgeData;
+}
 
 /**
  * The graph of the failing paths only: every node on a path from a composite
@@ -190,7 +221,7 @@ export function filterFailingPaths<T extends CrossplaneMapGraphLike>(graph: T): 
  * message of the node itself; `undefined` when it carries neither, as a
  * healthy node does.
  */
-export function rootCauseSummary(data: CrossplaneMapNodeData | undefined): string | undefined {
+export function rootCauseSummary(data: CrossplaneGraphNodeData | undefined): string | undefined {
   const cause = data?.rootCause;
   if (typeof cause === 'object' && cause !== null) {
     const { kind, name, reason, message } = cause as { kind?: unknown; name?: unknown; reason?: unknown; message?: unknown };
@@ -203,4 +234,87 @@ export function rootCauseSummary(data: CrossplaneMapNodeData | undefined): strin
     return data.message ?? data.reason;
   }
   return undefined;
+}
+
+/** A kind Headlamp knows an icon by: the kind, and the API group that tells kinds of the same name apart. */
+export interface KindIconKey {
+  kind: string;
+  apiGroup: string;
+}
+
+/**
+ * Whether `apiGroup` is one Crossplane serves managed resources under:
+ * `crossplane.io` and `upbound.io`, or a subgroup of either, where the
+ * providers' managed resource kinds live (`ec2.aws.upbound.io`,
+ * `bucket.azure.crossplane.io`). The core group and the groups of the
+ * workloads a composition may create (`apps`, `networking.k8s.io`) are not.
+ */
+export function isManagedResourceGroup(apiGroup: string): boolean {
+  return ['crossplane.io', 'upbound.io'].some((group) => apiGroup === group || apiGroup.endsWith(`.${group}`));
+}
+
+/**
+ * The API group and version of an object's `apiVersion`: `group/version`
+ * gives both, and the core group's `v1` alone gives the empty group.
+ */
+export function apiGroupVersion(apiVersion: string): { group: string; version: string } {
+  const slash = apiVersion.indexOf('/');
+  return slash === -1
+    ? { group: '', version: apiVersion }
+    : { group: apiVersion.slice(0, slash), version: apiVersion.slice(slash + 1) };
+}
+
+/**
+ * The Crossplane kinds a snapshot discovered, for the icons of the map: every
+ * composite kind, which the loader read from the cluster's own definitions,
+ * and every managed resource kind among the composed resources. A composed
+ * resource of another group, a `Deployment` or a `Service`, keeps the icon
+ * Headlamp already has for it. Each kind is listed once, composites first.
+ * Pure.
+ */
+export function discoveredCrossplaneKinds(snapshot: Pick<ClusterSnapshot, 'composites' | 'objects'>): KindIconKey[] {
+  const keys: KindIconKey[] = [];
+  const seen = new Set<string>();
+  const add = (object: K8sObject) => {
+    const { group } = apiGroupVersion(object.apiVersion);
+    const key = `${group}/${object.kind}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      keys.push({ kind: object.kind, apiGroup: group });
+    }
+  };
+  for (const composite of snapshot.composites) {
+    add(composite);
+  }
+  for (const object of snapshot.objects) {
+    if (isManagedResourceGroup(apiGroupVersion(object.apiVersion).group)) {
+      add(object);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Gives `registerKindIcon` the Crossplane icon for every kind of `keys` it was
+ * not given yet, and records those in `registered`. Headlamp's
+ * `registerKindIcon(kind, definition, apiGroup)` takes one kind at a time,
+ * and the composite and managed resource kinds are the cluster's own, so they
+ * are registered as the map discovers them. Returns how many were registered.
+ */
+export function registerKindIcons(
+  registerKindIcon: (kind: string, definition: IconDefinition, apiGroup?: string) => void,
+  definition: IconDefinition,
+  keys: readonly KindIconKey[],
+  registered: Set<string> = new Set()
+): number {
+  let count = 0;
+  for (const { kind, apiGroup } of keys) {
+    const key = `${apiGroup}/${kind}`;
+    if (!registered.has(key)) {
+      registered.add(key);
+      registerKindIcon(kind, definition, apiGroup);
+      count += 1;
+    }
+  }
+  return count;
 }
