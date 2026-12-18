@@ -252,13 +252,16 @@ builds the bundle with the toolchain's config and loads it the way Headlamp does
 
 ### Fixtures
 
-`fixtures/` holds five object sets, each with a `description`, the cluster `objects` and any
-`events`. Three describe the same namespaced composite resource, the `App` named `demo-app` in
-namespace `demo`, with four references:
+`fixtures/` holds six object sets, each with a `description`, the cluster `objects` and any
+`events`. Four describe the same namespaced composite resource, the `App` named `demo-app` in
+namespace `demo`:
 
 - `healthy.json`: every composed resource is Ready and Synced.
 - `failing-managed.json`: the composed Deployment is not Ready because its image cannot be pulled.
 - `missing-ref.json`: the composite references an HTTPRoute that is missing from the object set.
+- `diagnose-deletion.json`: the composite and one composed `Bucket` are being deleted; a `Usage`
+  holds the Bucket, both still have finalizers and report their deletion policy. It feeds the
+  deletion rules of `src/diagnose/`.
 - `cluster-xr.json`: a cluster-scoped composite (`ClusterApp`) whose references carry a
   `namespace`, composing resources in two namespaces and one cluster-scoped resource; the
   `ConfigMap` it references in `demo-db` is missing from the object set.
