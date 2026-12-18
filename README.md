@@ -233,6 +233,80 @@ The plugin shows whatever the user it runs as may read. For a complete trace, th
 
 A starter read-only `ClusterRole` manifest is provided in [`docs/rbac.yaml`](docs/rbac.yaml).
 
+### Troubleshooting
+
+The three problems a first install is most likely to run into:
+
+#### The plugin does not appear in the sidebar
+
+Headlamp loads `<plugins directory>/headlamp-crossplane-trace/main.js`. Check that:
+
+- `main.js` and `package.json` sit directly in a folder named `headlamp-crossplane-trace`, as
+  laid out under [Manually](#manually). A bundle one level deeper, in `dist/main.js`, is skipped
+  without an error. The folder must be in the plugins directory Headlamp was started with:
+  `~/.config/Headlamp/plugins` on Linux, `~/Library/Application Support/Headlamp/plugins` on
+  macOS, `%APPDATA%\Headlamp\plugins` on Windows, or the directory given to
+  `headlamp --plugins-dir`.
+- The plugin's `package.json` declares `@kinvolk/headlamp-plugin`. Headlamp reads it before the
+  bundle, and uses it to tell a compatible plugin from one it disables.
+- Headlamp was restarted after the folder was put in place. The bundle registers the sidebar
+  entry while Headlamp evaluates it, which Headlamp does once, when it loads its plugins.
+- Headlamp is 0.45 or later.
+
+The sidebar entry is registered with the cluster URL, so it belongs to the sidebar of the
+cluster you have selected: open a cluster in Headlamp first, then look for **Crossplane**. To
+confirm the plugin loaded, open `/crossplane` under that cluster. The Headlamp backend also
+answers `GET /plugins` with the list of plugins it found in its plugins directory, which is what
+the scripts in `e2e/` check. On a Headlamp that supports plugin settings, the plugin's own
+settings page at **Settings → Plugins → Crossplane Trace** is another sign that it loaded.
+
+#### The trace page is empty or shows a permissions error
+
+The plugin shows whatever the user it runs as may read, and every request goes through Headlamp's
+API proxy as that user. When a kind cannot be read, the page says so instead of hiding it:
+
+- The list shows *Could not load composite resources: …*, for example
+  `Could not list the composite resource definitions: …` when the user may not list
+  `CompositeResourceDefinition`s, and stays empty.
+- A trace whose composite resource itself cannot be read shows
+  *Could not load the trace of …*, with the error from the API server.
+- A composed resource whose kind the user may not read stays in the tree, marked *not readable*,
+  rather than being dropped: a 403 shows as `Forbidden` with a message that names the RBAC cause,
+  and any other error as `Unknown` with the error text.
+
+The fix is the read-only access of [Permissions](#permissions): `get`, `list` and `watch` on
+`CompositeResourceDefinition`s, on the composite and composed kinds the traces visit, and on
+`Event`s, bound to the user, group or ServiceAccount that signs in to Headlamp.
+[`docs/rbac.yaml`](docs/rbac.yaml) is a starter `ClusterRole` for that. Reload the page, or
+choose **Retry** or **Refresh**, after the binding is in place.
+
+#### A composite resource shows no managed resources
+
+The plugin reads Crossplane v2 resources. The children of a composite come from two places:
+each entry of its `spec.crossplane.resourceRefs` (`apiVersion`, `kind`, `name`, plus `namespace`
+for a `Cluster` composite), and the objects whose `metadata.ownerReferences` point at the
+composite. To see what the plugin will find, read the references from the resource itself:
+
+```sh
+kubectl get <kind>/<name> --namespace <namespace> -o jsonpath='{.spec.crossplane.resourceRefs}'
+```
+
+Omit `--namespace` for a `Cluster` composite.
+
+- **The field is empty or absent.** The composite has no composed resources yet, so the page
+  shows the composite on its own. Read its `Synced` condition and its events on the page to see
+  why composition has not produced any.
+- **The references are under `spec.resourceRefs`, or the resource has a `spec.claimRef` or a
+  `crossplane.io/claim-name` label.** That is the Crossplane v1 claim flow, which this plugin
+  does not trace. A definition with the `LegacyCluster` scope is skipped, and the list names it
+  in a notice.
+- **The children are marked *not readable*.** The user may not read that kind; see the
+  permissions problem above.
+- **The references are there, but the trace lists them as *missing*.** The object is not where its
+  reference points: in the composite's namespace for a `Namespaced` composite, and in the
+  `namespace` of the reference for a `Cluster` one. The composed resource may have been deleted,
+  or not created yet.
+
 ## Development
 
 Node.js 24 is pinned in `mise.toml`. Run `mise install` to get that exact version, or use any
