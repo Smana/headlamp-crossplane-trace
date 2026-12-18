@@ -67,6 +67,12 @@ same bundle works with any Crossplane v2 installation and any composition.
   Headlamp's resource drawer. Every edge carries the worst status of the two nodes it joins, a second
   source, `Crossplane (failing paths only)`, hides the healthy subtrees, Crossplane kinds get the
   Crossplane icon and each node has a glance with its `Ready` and `Synced` conditions and root cause.
+- **Plugin settings** (**Settings → Plugins → Crossplane Trace**, on a Headlamp that supports
+  plugin settings). *Stuck threshold (minutes)* sets how long a composite resource may stay not
+  Ready before it counts as `Stuck` instead of `Progressing` (10 by default, 1 at the least); it
+  applies to the list and the trace page as soon as it is saved. *Hide Ready XRs by default* leaves
+  Ready composites out of the list until the filter names a status; the list says how many it hides
+  and offers **Show Ready**. Without the settings page the defaults apply.
 - **RBAC holes are visible, not hidden.** A composed resource the plugin may not list is shown as
   *not readable*, and a reference whose object does not exist as *missing*. Neither is dropped from
   the tree, so a trace never looks healthy because of a missing permission.

@@ -1,5 +1,6 @@
 import { Headlamp, type Plugin } from '@kinvolk/headlamp-plugin/lib';
 import { registerCrossplaneMapSource } from './integrations/map';
+import { PLUGIN_ID, registerCrossplaneSettings } from './integrations/settings';
 import { CompositeResourceList } from './xr/list';
 import { headlampPluginLib, registerPlugin, useTraceRouteMatch, type HeadlampPluginLib } from './xr/headlamp';
 import { TracePage } from './xr/trace';
@@ -12,13 +13,14 @@ import { TracePage } from './xr/trace';
  *
  * `initialize()` registers the `Crossplane` sidebar entry, the composite
  * resource list at `/crossplane`, the trace page at
- * `/crossplane/trace/:group/:version/:kind/:namespace/:name`, and the map
- * source (`src/integrations/map.ts`) that draws every composite resource and
- * its composed resources on Headlamp's map.
+ * `/crossplane/trace/:group/:version/:kind/:namespace/:name`, the map source
+ * (`src/integrations/map.ts`) that draws every composite resource and its
+ * composed resources on Headlamp's map, and the plugin's settings page
+ * (`src/integrations/settings.ts`) on Headlamp's plugin settings.
  */
 
 /** The id Headlamp files the plugin under. */
-export const PLUGIN_ID = 'headlamp-crossplane-trace';
+export { PLUGIN_ID };
 
 export class CrossplaneTracePlugin implements Plugin {
   /**
@@ -40,6 +42,8 @@ export class CrossplaneTracePlugin implements Plugin {
     });
     // A Headlamp without `registerMapSource` gets no map source, and keeps the pages.
     registerCrossplaneMapSource(lib);
+    // A Headlamp without `registerPluginSettings` gets no settings page, and the pages keep the default settings.
+    registerCrossplaneSettings(lib);
   }
 }
 

@@ -4,6 +4,7 @@ import { alpha, useTheme, type Theme } from '@mui/material/styles';
 import { MapGraphOverview } from '../map/overview';
 import { buildMapGraph } from '../map/source';
 import { refId, useTrace, type TraceFetcher, type TraceTarget, type UseTraceState } from '../data/useTrace';
+import { stuckThresholdMs, useCrossplaneSettings } from '../integrations/settings';
 import { isFailingStatus, type RolledUpNode, type TraceRollup } from '../trace/rollup';
 import type { NodeStatus } from '../trace/status';
 import type { K8sEvent } from '../trace/types';
@@ -553,7 +554,12 @@ interface LiveTraceProps {
 
 /** The trace of `target` as `useTrace` reads it: a skeleton, an alert with Retry, or `TraceView` with Refresh. */
 function LiveTrace({ lib, target, fetcher }: LiveTraceProps) {
-  const trace = useTrace(target, fetcher === undefined ? {} : { fetcher });
+  // The plugin's setting: the stuck threshold every node's status is evaluated with, as the list does.
+  const settings = useCrossplaneSettings();
+  const trace = useTrace(target, {
+    ...(fetcher === undefined ? {} : { fetcher }),
+    stuckThresholdMs: stuckThresholdMs(settings),
+  });
 
   switch (trace.status) {
     case 'loading':
