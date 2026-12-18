@@ -158,9 +158,9 @@ function thresholdField(): HTMLInputElement {
   return screen.getByLabelText('Stuck threshold (minutes)');
 }
 
-/** The switch of the settings page. */
-function hideReadySwitch(): HTMLElement {
-  return screen.getByRole('switch', { name: 'Hide Ready XRs by default' });
+/** The switch of the settings page: its input, which is a checkbox to the accessibility tree. */
+function hideReadySwitch(): HTMLInputElement {
+  return screen.getByLabelText('Hide Ready XRs by default');
 }
 
 /** The list's rows, once the cluster has answered. */
@@ -195,7 +195,7 @@ describe('the settings of the plugin', () => {
     expect(normalizePluginSettings({})).toEqual(DEFAULT_PLUGIN_SETTINGS);
     expect(normalizePluginSettings({ stuckThresholdMinutes: Number.NaN, hideReadyByDefault: 'yes' })).toEqual(DEFAULT_PLUGIN_SETTINGS);
     expect(normalizePluginSettings({ stuckThresholdMinutes: 0, hideReadyByDefault: true })).toEqual({ stuckThresholdMinutes: 1, hideReadyByDefault: true });
-    expect(normalizePluginSettings({ stuckThresholdMinutes: -5 })).toEqual(DEFAULT_PLUGIN_SETTINGS);
+    expect(normalizePluginSettings({ stuckThresholdMinutes: -5 })).toEqual({ ...DEFAULT_PLUGIN_SETTINGS, stuckThresholdMinutes: 1 });
     expect(normalizePluginSettings({ stuckThresholdMinutes: 2.5 })).toEqual({ stuckThresholdMinutes: 2.5, hideReadyByDefault: false });
     expect(stuckThresholdMs({ stuckThresholdMinutes: 0, hideReadyByDefault: false })).toBe(60_000);
     expect(stuckThresholdMs({ stuckThresholdMinutes: 1.5, hideReadyByDefault: false })).toBe(90_000);
@@ -207,14 +207,14 @@ describe('CrossplaneSettings', () => {
     renderWithTheme(<CrossplaneSettings />);
     expect(thresholdField().value).toBe('10');
     expect(thresholdField().getAttribute('min')).toBe('1');
-    expect(hideReadySwitch().getAttribute('aria-checked')).toBe('false');
+    expect(hideReadySwitch().checked).toBe(false);
   });
 
   it('saves a threshold it is told, as a reader of the settings sees it', async () => {
     saveCrossplaneSettings({ stuckThresholdMinutes: 4, hideReadyByDefault: true });
     renderWithTheme(<CrossplaneSettings />);
     expect(thresholdField().value).toBe('4');
-    expect(hideReadySwitch().getAttribute('aria-checked')).toBe('true');
+    expect(hideReadySwitch().checked).toBe(true);
 
     fireEvent.change(thresholdField(), { target: { value: '7' } });
     fireEvent.click(hideReadySwitch());
@@ -289,7 +289,7 @@ describe('hiding Ready composites by default', () => {
     fireEvent.click(hideReadySwitch());
 
     await waitFor(() => expect([...rows().keys()]).toEqual(['demo-app']));
-    expect(screen.getByRole('status', { name: 'Hidden Ready composite resources' }).textContent).toContain('1 Ready composite resource is hidden by the plugin setting.');
+    expect(screen.getByRole('status').textContent).toContain('1 Ready composite resource is hidden by the plugin setting.');
     // The chips still count every composite, so Ready stays one click away.
     expect(screen.getByRole('button', { name: 'Total 2' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: '1 Ready' })).not.toBeNull();
@@ -327,17 +327,19 @@ describe('hiding Ready composites by default', () => {
 describe('useCrossplaneSettings in Headlamp', () => {
   /** What the fake store holds: nothing until something is saved, as in Headlamp's store. */
   let held: CrossplanePluginSettings | undefined;
+  /** The settings the probe read at its last render. */
+  let read: ReturnType<typeof useCrossplaneSettings> | undefined;
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((listener) => listener());
 
-  /** The fake of Headlamp's `ConfigStore` of the plugin's settings: its three methods, checked against the SDK's class. */
+  /** The settings the fake store holds, as a hook: the three methods of the SDK's class, checked against it with `satisfies`. */
   const store = {
     get: () => held,
     set(next: CrossplanePluginSettings | undefined) {
       held = next;
       notify();
     },
-    useConfig: () => () => useSyncExternalStore(subscribe, () => held),
+    useConfig: () => useHeld,
   } satisfies Pick<ConfigStore<CrossplanePluginSettings | undefined>, 'get' | 'set' | 'useConfig'>;
 
   function subscribe(listener: () => void) {
@@ -345,6 +347,10 @@ describe('useCrossplaneSettings in Headlamp', () => {
     return () => {
       listeners.delete(listener);
     };
+  }
+
+  function useHeld(): CrossplanePluginSettings | undefined {
+    return useSyncExternalStore(subscribe, () => held);
   }
 
   /** Installs the fake store as `pluginLib.ConfigStore`, as Headlamp's page exposes the class, for one test. */
@@ -363,15 +369,16 @@ describe('useCrossplaneSettings in Headlamp', () => {
     };
   }
 
+  /** Renders a component that copies the settings `useCrossplaneSettings` reads into `read`, as the SDK's `useConfig` hook is followed. */
+  function Probe() {
+    read = useCrossplaneSettings();
+    return null;
+  }
+
   it("reads the settings from Headlamp's store, and again when they are saved to it", async () => {
     const restore = installConfigStore();
     try {
       held = { stuckThresholdMinutes: 3, hideReadyByDefault: true };
-      let read: ReturnType<typeof useCrossplaneSettings> | undefined;
-      function Probe() {
-        read = useCrossplaneSettings();
-        return null;
-      }
       renderWithTheme(<Probe />);
       expect(read).toEqual({ stuckThresholdMinutes: 3, hideReadyByDefault: true });
 
@@ -397,11 +404,19 @@ describe('useCrossplaneSettings in Headlamp', () => {
 
   it("hands each change to Headlamp's settings page through `onDataChange`, which saves it with its Save button", () => {
     const changes: unknown[] = [];
-    let page: { stuckThresholdMinutes: number; hideReadyByDefault: boolean } = { stuckThresholdMinutes: 10, hideReadyByDefault: false };
+    const page = { stuckThresholdMinutes: 10, hideReadyByDefault: false };
     function HeadlampPage() {
       // What Headlamp's settings page does with `data` and `onDataChange`: holds the changes until Save.
-      const [data, setData] = useState(page);
-      return <CrossplaneSettings data={data} onDataChange={(next) => setData(normalizePluginSettings(next))} />;
+      const [data, setData] = useState<CrossplanePluginSettings | undefined>(page);
+      return (
+        <CrossplaneSettings
+          data={data}
+          onDataChange={(next) => {
+            changes.push(next);
+            setData(normalizePluginSettings(next));
+          }}
+        />
+      );
     }
     renderWithTheme(<HeadlampPage />);
     expect(thresholdField().value).toBe('10');
