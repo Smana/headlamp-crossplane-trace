@@ -1,0 +1,85 @@
+{
+  "description": "Crossplane v2 composite pinned to an invalid composition revision: a fatal pipeline step, a newer revision, an unhealthy function and one awaiting activation.",
+  "objects": [
+    {
+      "apiVersion": "platform.example.io/v1alpha1",
+      "kind": "App",
+      "metadata": { "name": "demo-app", "namespace": "demo", "labels": { "crossplane.io/composition-name": "app" } },
+      "spec": {
+        "crossplane": {
+          "compositionRevisionRef": { "name": "app-9f8b7" },
+          "compositionUpdatePolicy": "Manual"
+        }
+      },
+      "status": {
+        "conditions": [
+          {
+            "type": "Synced",
+            "status": "False",
+            "reason": "ComposeResources",
+            "message": "composeResources: pipeline step \"patch-resources\" returned a fatal result: cannot patch \"bucket\""
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apiextensions.crossplane.io/v1",
+      "kind": "CompositionRevision",
+      "metadata": { "name": "app-9f8b7", "labels": { "crossplane.io/composition-name": "app" } },
+      "spec": {
+        "revision": 1,
+        "pipeline": [
+          { "step": "patch-resources", "functionRef": { "name": "function-patch-and-transform" } },
+          { "step": "ready", "functionRef": { "name": "function-auto-ready" } }
+        ]
+      },
+      "status": {
+        "conditions": [
+          {
+            "type": "ValidPipeline",
+            "status": "False",
+            "reason": "MissingCapabilities",
+            "message": "Step \"patch-resources\" needs the RunFunction capability"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apiextensions.crossplane.io/v1",
+      "kind": "CompositionRevision",
+      "metadata": { "name": "app-3c1d2", "labels": { "crossplane.io/composition-name": "app" } },
+      "spec": {
+        "revision": 2,
+        "pipeline": []
+      },
+      "status": { "conditions": [{ "type": "ValidPipeline", "status": "True" }] }
+    },
+    {
+      "apiVersion": "pkg.crossplane.io/v1",
+      "kind": "Function",
+      "metadata": { "name": "function-patch-and-transform" },
+      "status": {
+        "conditions": [
+          { "type": "RuntimeHealthy", "status": "False", "reason": "HealthCheckFailed", "message": "connection refused" }
+        ]
+      }
+    },
+    {
+      "apiVersion": "pkg.crossplane.io/v1",
+      "kind": "FunctionRevision",
+      "metadata": { "name": "auto-ready-7d4a", "labels": { "pkg.crossplane.io/function": "function-auto-ready" } },
+      "status": { "conditions": [{ "type": "RuntimeActive", "status": "False", "reason": "AwaitingActivation" }] }
+    }
+  ],
+  "events": [
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "metadata": { "name": "demo-app.17" },
+      "involvedObject": { "apiVersion": "platform.example.io/v1alpha1", "kind": "App", "name": "demo-app", "namespace": "demo" },
+      "type": "Warning",
+      "reason": "ComposeResources",
+      "message": "pipeline step \"patch-resources\" returned a fatal result: cannot patch \"bucket\""
+    }
+  ]
+}

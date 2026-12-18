@@ -254,8 +254,8 @@ builds the bundle with the toolchain's config and loads it the way Headlamp does
 
 ### Fixtures
 
-`fixtures/` holds six object sets, each with a `description`, the cluster `objects` and any
-`events`. Four describe the same namespaced composite resource, the `App` named `demo-app` in
+`fixtures/` holds seven object sets, each with a `description`, the cluster `objects` and any
+`events`. Five describe the same namespaced composite resource, the `App` named `demo-app` in
 namespace `demo`:
 
 - `healthy.json`: every composed resource is Ready and Synced.
@@ -270,6 +270,10 @@ namespace `demo`:
 - `diagnose-readiness.json`: composites and a managed resource whose status misleads (a Ready
   composed resource listed as unready, a stale status, an open watch circuit), each next to a
   counterpart that triggers no rule; read by the unit tests only.
+- `diagnose-pipeline.json`: the same `App` with no composed resources, pinned to a
+  `CompositionRevision` whose pipeline is invalid after one of its steps returned a fatal result; the
+  object set also holds a newer revision, an unhealthy `Function` and a `FunctionRevision` that
+  awaits activation. Only the diagnosis rules in `src/diagnose/` read it.
 
 Both `Namespaced` and `Cluster` composite kinds are traced through `spec.crossplane.resourceRefs`:
 a composed resource of a namespaced composite is looked up in the composite's namespace, and one of
