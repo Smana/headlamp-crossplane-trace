@@ -1,0 +1,59 @@
+{
+  "description": "Crossplane v2 composite being deleted: a Usage holds its composed Bucket, and both wait on finalizers and report their deletion policy.",
+  "objects": [
+    {
+      "apiVersion": "platform.example.io/v1alpha1",
+      "kind": "App",
+      "metadata": {
+        "name": "demo-app",
+        "namespace": "demo",
+        "uid": "6b0e5f5a-2a4e-4d1a-9d18-4a7d2c1b0e11",
+        "creationTimestamp": "2026-12-10T12:50:00Z",
+        "deletionTimestamp": "2026-12-10T13:00:00Z",
+        "finalizers": ["finalizer.example.io/composite"],
+        "labels": { "crossplane.io/composite": "demo-app" }
+      },
+      "spec": {
+        "deletionPolicy": "Delete",
+        "crossplane": {
+          "resourceRefs": [{ "apiVersion": "storage.example.org/v1beta1", "kind": "Bucket", "name": "demo-app-bucket" }]
+        }
+      },
+      "status": {
+        "crossplane": { "deletionPolicy": "Delete" },
+        "conditions": [
+          { "type": "Ready", "status": "False", "reason": "Deleting", "message": "Resource is being deleted" }
+        ]
+      }
+    },
+    {
+      "apiVersion": "storage.example.org/v1beta1",
+      "kind": "Bucket",
+      "metadata": {
+        "name": "demo-app-bucket",
+        "namespace": "demo",
+        "uid": "b1d2c3a4-0000-4000-8000-000000000001",
+        "creationTimestamp": "2026-12-10T12:50:05Z",
+        "deletionTimestamp": "2026-12-10T13:00:00Z",
+        "finalizers": ["finalizer.example.io/cleanup", "finalizer.example.io/telemetry"],
+        "labels": { "crossplane.io/composite": "demo-app", "crossplane.io/in-use": "true" }
+      },
+      "spec": { "deletionPolicy": "Orphan" },
+      "status": {
+        "conditions": [
+          { "type": "Ready", "status": "False", "reason": "Deleting", "message": "Waiting for the finalizers to be removed" }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apiextensions.crossplane.io/v1beta1",
+      "kind": "Usage",
+      "metadata": { "name": "protect-bucket", "namespace": "demo", "creationTimestamp": "2026-12-10T12:55:00Z" },
+      "spec": {
+        "of": { "apiVersion": "storage.example.org/v1beta1", "kind": "Bucket", "resourceRef": { "name": "demo-app-bucket" } },
+        "by": { "apiVersion": "v1", "kind": "ConfigMap", "resourceRef": { "name": "demo-app-config" } }
+      }
+    }
+  ],
+  "events": []
+}
