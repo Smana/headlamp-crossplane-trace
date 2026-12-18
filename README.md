@@ -260,8 +260,8 @@ builds the bundle with the toolchain's config and loads it the way Headlamp does
 
 ### Fixtures
 
-`fixtures/` holds seven object sets, each with a `description`, the cluster `objects` and any
-`events`. Five describe the same namespaced composite resource, the `App` named `demo-app` in
+`fixtures/` holds eight object sets, each with a `description`, the cluster `objects` and any
+`events`. Six describe the same namespaced composite resource, the `App` named `demo-app` in
 namespace `demo`:
 
 - `healthy.json`: every composed resource is Ready and Synced.
@@ -280,6 +280,10 @@ namespace `demo`:
   `CompositionRevision` whose pipeline is invalid after one of its steps returned a fatal result; the
   object set also holds a newer revision, an unhealthy `Function` and a `FunctionRevision` that
   awaits activation. Only the diagnosis rules in `src/diagnose/` read it.
+- `diagnose-provider.json`: the same composite composing one managed resource, a `Bucket` that
+  fails on the provider side (missing `ProviderConfig`, unhealthy `Provider`, definition not
+  established, failed external call). Its `ManagedResourceDefinition` and `Provider` are not trace
+  nodes: the tests pass them to the diagnosis rules of `src/diagnose/` as related objects.
 
 Both `Namespaced` and `Cluster` composite kinds are traced through `spec.crossplane.resourceRefs`:
 a composed resource of a namespaced composite is looked up in the composite's namespace, and one of

@@ -22,11 +22,12 @@ function loadFixture(file: string): Fixture {
 }
 
 describe('fixtures', () => {
-  it('ships the Crossplane v2 scenarios, including a cluster-scoped composite and a composition failure', () => {
+  it('ships the Crossplane v2 scenarios, including a cluster-scoped composite and the diagnosis rule object sets', () => {
     expect(fixtureFiles()).toEqual([
       'cluster-xr.json',
       'diagnose-deletion.json',
       'diagnose-pipeline.json',
+      'diagnose-provider.json',
       'diagnose-readiness.json',
       'failing-managed.json',
       'healthy.json',
