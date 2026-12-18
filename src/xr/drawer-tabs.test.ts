@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildNodeCommands, extractPipelineSummary, formatNodeYaml, functionHealth, parseImageReference, yamlFileNameOf, yamlScalar, type ClusterObject } from './drawer-tabs';
+import { buildNodeCommands, extractPipelineSummary, formatNodeYaml, functionHealth, packageOf, parseImageReference, yamlFileNameOf, yamlScalar, type ClusterObject } from './drawer-tabs';
 
 /** A deployment as the API server returns it, with the `managedFields` it adds. */
 const deployment: ClusterObject = {
@@ -216,29 +216,37 @@ const revision: ClusterObject = {
   spec: {
     revision: 7,
     pipeline: [
-      { step: 'patch-parameters' },
+      { functionRef: { name: 'patch-parameters', kind: 'ContainerFunction' } },
       { step: { name: 'inline-echo', image: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.4.0' } },
-      { step: 'create-buckets', input: { apiVersion: 'example.org/v1', kind: 'Bucket' } },
-      { step: 'unresolved-function' },
+      { functionRef: { name: 'create-buckets', kind: 'ContainerFunction' }, input: { apiVersion: 'example.org/v1', kind: 'Bucket' } },
+      { functionRef: { name: 'unresolved-function', kind: 'ContainerFunction' } },
+      { step: 'patch-parameters' },
     ],
   },
 };
 
-/** The composition functions the revision's steps name. */
+/** The composition functions the revision's steps name, as `pkg.crossplane.io/v1` writes them. */
 const functions: ClusterObject[] = [
   {
-    apiVersion: 'apiextensions.crossplane.io/v1',
+    apiVersion: 'pkg.crossplane.io/v1',
     kind: 'Function',
     metadata: { name: 'patch-parameters' },
-    spec: { pipeline: [{ step: 'patch', image: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.5.0' }] },
-    status: { conditions: [{ type: 'Ready', status: 'True', reason: 'Deployed' }] },
+    spec: { package: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.5.0' },
+    status: { currentIdentifier: 'sha256:9ab2bcf', resolvedPackage: 'xpkg.upbound.io/upbound/function-patch-and-transform@sha256:9ab2bcf', conditions: [{ type: 'Installed', status: 'True' }, { type: 'Healthy', status: 'True' }] },
   },
   {
-    apiVersion: 'apiextensions.crossplane.io/v1',
+    apiVersion: 'pkg.crossplane.io/v1',
     kind: 'Function',
     metadata: { name: 'create-buckets' },
-    spec: { pipeline: [{ step: 'create', image: 'xpkg.upbound.io/upbound/function-go-templating@sha256:9ab2bcf' }] },
-    status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Crashing', message: 'exit code 1' }] },
+    spec: { package: 'xpkg.upbound.io/upbound/function-go-templating:v0.5.0@sha256:1c2d3e' },
+    status: { conditions: [{ type: 'Installed', status: 'True' }, { type: 'Healthy', status: 'False', reason: 'Unhealthy', message: 'exit code 1' }] },
+  },
+  {
+    apiVersion: 'pkg.crossplane.io/v1',
+    kind: 'Function',
+    metadata: { name: 'not-installed' },
+    spec: { package: 'xpkg.upbound.io/upbound/function-environment-configs:v0.5.0' },
+    status: { conditions: [{ type: 'Installed', status: 'False', reason: 'PullFailed', message: 'manifest unknown' }] },
   },
 ];
 
@@ -252,13 +260,26 @@ describe('extractPipelineSummary', () => {
     expect(summary.compositionUpdatePolicy).toBe('Manual');
   });
 
-  it('gives each step its function, the version or digest of the function image, and the health of the function', () => {
+  it('gives each step its function, the version or digest of the function package, and the health of the function', () => {
     expect(extractPipelineSummary(composite, revision, functions).steps).toEqual([
-      { name: 'patch-parameters', functionName: 'patch-parameters', version: 'v0.5.0', health: 'healthy' },
+      { name: 'patch-parameters', functionName: 'patch-parameters', version: 'v0.5.0', digest: 'sha256:9ab2bcf', health: 'healthy' },
       { name: 'inline-echo', version: 'v0.4.0', health: 'unknown' },
-      { name: 'create-buckets', functionName: 'create-buckets', digest: 'sha256:9ab2bcf', health: 'unhealthy' },
+      { name: 'create-buckets', functionName: 'create-buckets', version: 'v0.5.0', digest: 'sha256:1c2d3e', health: 'unhealthy' },
       { name: 'unresolved-function', health: 'unknown' },
+      { name: 'patch-parameters', functionName: 'patch-parameters', version: 'v0.5.0', digest: 'sha256:9ab2bcf', health: 'healthy' },
     ]);
+  });
+
+  it('finds the function of a step by the name its functionRef carries as well as by its step', () => {
+    const [byRef, , failing, missing, byStep] = extractPipelineSummary(composite, revision, functions).steps;
+    expect(byRef).toEqual(byStep);
+    expect(failing).toMatchObject({ functionName: 'create-buckets', health: 'unhealthy' });
+    expect(missing).toEqual({ name: 'unresolved-function', health: 'unknown' });
+  });
+
+  it('reports a function whose package is not installed as unhealthy', () => {
+    const [, , , installed] = extractPipelineSummary(composite, revision, [...functions.slice(0, 2), { ...functions[2], metadata: { name: 'unresolved-function' } }]).steps;
+    expect(installed).toEqual({ name: 'unresolved-function', functionName: 'unresolved-function', version: 'v0.5.0', health: 'unhealthy' });
   });
 
   it('names the revision the composite was last reconciled with when it follows the latest one', () => {
@@ -269,11 +290,12 @@ describe('extractPipelineSummary', () => {
     const summary = extractPipelineSummary(automatic, { ...revision, metadata: { name: 'platform-cluster-latest' } }, []);
 
     expect(summary).toEqual({ composition: 'platform-cluster', revisionName: 'platform-cluster-latest', revisionNumber: 7, steps: expect.any(Array) });
-    expect(summary.steps.map((step) => step.name)).toEqual(['patch-parameters', 'inline-echo', 'create-buckets', 'unresolved-function']);
+    expect(summary.steps.map((step) => step.name)).toEqual(['patch-parameters', 'inline-echo', 'create-buckets', 'unresolved-function', 'patch-parameters']);
     // Without the functions' objects, only a step declared inline still says what it runs.
     expect(summary.steps.map((step) => [step.health, step.version ?? null])).toEqual([
       ['unknown', null],
       ['unknown', 'v0.4.0'],
+      ['unknown', null],
       ['unknown', null],
       ['unknown', null],
     ]);
@@ -297,6 +319,37 @@ describe('functionHealth', () => {
     expect(functionHealth(undefined)).toBe('unknown');
     expect(functionHealth({ kind: 'Function' })).toBe('unknown');
     expect(functionHealth({ status: { conditions: [{ type: 'Synced', status: 'True' }] } })).toBe('unknown');
+    expect(functionHealth(functions[2])).toBe('unhealthy');
+  });
+
+  it.each([
+    ['healthy', 'a function whose Healthy condition is True', [{ type: 'Installed', status: 'True' }, { type: 'Healthy', status: 'True' }]],
+    ['unhealthy', 'a function whose Healthy condition is False', [{ type: 'Installed', status: 'True' }, { type: 'Healthy', status: 'False' }]],
+    ['unhealthy', 'a function whose Installed condition is False', [{ type: 'Installed', status: 'False' }, { type: 'Healthy', status: 'Unknown' }]],
+    ['unknown', 'a function whose Healthy condition is Unknown', [{ type: 'Installed', status: 'True' }, { type: 'Healthy', status: 'Unknown' }]],
+    ['healthy', 'a function with only a Ready condition True', [{ type: 'Ready', status: 'True' }]],
+    ['unhealthy', 'a function with a Ready condition False', [{ type: 'Ready', status: 'False' }]],
+  ])('is %s for %s', (health, _case, conditions) => {
+    expect(functionHealth({ kind: 'Function', status: { conditions } })).toBe(health);
+  });
+});
+
+describe('packageOf', () => {
+  it('reads the version from spec.package and the digest from status.resolvedPackage', () => {
+    expect(packageOf(functions[0])).toEqual({ version: 'v0.5.0', digest: 'sha256:9ab2bcf' });
+  });
+
+  it('reads the version and the digest of spec.package when the function has no status', () => {
+    expect(packageOf({ kind: 'Function', spec: { package: 'xpkg.upbound.io/upbound/function-go-templating:v0.5.0@sha256:1c2d3e' } })).toEqual({ version: 'v0.5.0', digest: 'sha256:1c2d3e' });
+  });
+
+  it('falls back to status.currentIdentifier for the digest', () => {
+    expect(packageOf({ kind: 'Function', spec: { package: 'xpkg.upbound.io/upbound/function-environment-configs:v0.5.0' }, status: { currentIdentifier: 'sha256:feed' } })).toEqual({ version: 'v0.5.0', digest: 'sha256:feed' });
+    expect(packageOf({ kind: 'Function', status: { currentIdentifier: 'not-a-digest' } })).toEqual({});
+  });
+
+  it('reports the resolved package when it differs from the requested one', () => {
+    expect(packageOf({ kind: 'Function', spec: { package: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.6.0' }, status: { resolvedPackage: 'xpkg.upbound.io/upbound/function-patch-and-transform@sha256:old' } })).toEqual({ version: 'v0.6.0', digest: 'sha256:old' });
   });
 });
 

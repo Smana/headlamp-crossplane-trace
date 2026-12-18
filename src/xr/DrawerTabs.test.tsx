@@ -58,24 +58,24 @@ const revision: ClusterObject = {
   metadata: { name: 'platform-cluster-9ab2bcf' },
   spec: {
     revision: 7,
-    pipeline: [{ step: 'patch-parameters' }, { step: { name: 'inline-echo', image: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.4.0' } }, { step: 'create-buckets' }],
+    pipeline: [{ functionRef: { name: 'patch-parameters', kind: 'ContainerFunction' } }, { step: { name: 'inline-echo', image: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.4.0' } }, { functionRef: { name: 'create-buckets', kind: 'ContainerFunction' } }],
   },
 };
 
 const functions: ClusterObject[] = [
   {
-    apiVersion: 'apiextensions.crossplane.io/v1',
+    apiVersion: 'pkg.crossplane.io/v1',
     kind: 'Function',
     metadata: { name: 'patch-parameters' },
-    spec: { pipeline: [{ step: 'patch', image: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.5.0' }] },
-    status: { conditions: [{ type: 'Ready', status: 'True' }] },
+    spec: { package: 'xpkg.upbound.io/upbound/function-patch-and-transform:v0.5.0' },
+    status: { resolvedPackage: 'xpkg.upbound.io/upbound/function-patch-and-transform@sha256:9ab2bcf', conditions: [{ type: 'Installed', status: 'True' }, { type: 'Healthy', status: 'True' }] },
   },
   {
-    apiVersion: 'apiextensions.crossplane.io/v1',
+    apiVersion: 'pkg.crossplane.io/v1',
     kind: 'Function',
     metadata: { name: 'create-buckets' },
-    spec: { pipeline: [{ step: 'create', image: 'xpkg.upbound.io/upbound/function-go-templating@sha256:9ab2bcf' }] },
-    status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Crashing' }] },
+    spec: { package: 'xpkg.upbound.io/upbound/function-go-templating@sha256:9ab2bcf' },
+    status: { conditions: [{ type: 'Installed', status: 'True' }, { type: 'Healthy', status: 'False', reason: 'Crashing' }] },
   },
 ];
 

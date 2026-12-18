@@ -251,26 +251,26 @@ function conditionsOf(obj: ClusterObject | undefined): readonly K8sCondition[] {
   return Array.isArray(conditions) ? (conditions.filter(isRecord) as K8sCondition[]) : [];
 }
 
-/** The condition of `type` on `obj`, when it has one. */
-function conditionOf(obj: ClusterObject | undefined, type: string): K8sCondition | undefined {
-  return conditionsOf(obj).find((condition) => condition.type === type);
-}
+/** The conditions of a `pkg.crossplane.io/v1` `Function` that say its package is not running: not installed, or not healthy. */
+const FUNCTION_CONDITIONS: readonly string[] = ['Installed', 'Healthy'];
 
 /**
- * The health of a composition function: `'unhealthy'` when a condition whose
- * `status: "False"` means a resource is failing is `False`, `'healthy'`
- * when `Ready` is `True`, and `'unknown'` otherwise, as for a function that
- * was not found or has no conditions yet.
+ * The health of a composition function: `'unhealthy'` when `Installed` or
+ * `Healthy`, or a condition whose `status: "False"` means a resource is
+ * failing, is `False`; `'healthy'` when `Healthy` or `Ready` is `True`; and
+ * `'unknown'` otherwise, as for a function that was not found or has no
+ * conditions yet.
  */
 export function functionHealth(fn: ClusterObject | undefined): NodeHealth {
   if (fn === undefined) {
     return 'unknown';
   }
-  const failing = conditionsOf(fn).some((condition) => condition.status === 'False' && FAILING_CONDITION_TYPES.includes(condition.type));
+  const conditions = conditionsOf(fn);
+  const failing = conditions.some((condition) => condition.status === 'False' && (FAILING_CONDITION_TYPES.includes(condition.type) || FUNCTION_CONDITIONS.includes(condition.type)));
   if (failing) {
     return 'unhealthy';
   }
-  return conditionOf(fn, 'Ready')?.status === 'True' ? 'healthy' : 'unknown';
+  return conditions.some((condition) => condition.status === 'True' && (condition.type === 'Healthy' || condition.type === 'Ready')) ? 'healthy' : 'unknown';
 }
 
 /** An image reference as a registry names it: `[host/]path[:tag][@digest]`. */
@@ -297,33 +297,42 @@ export function parseImageReference(image: string): ImageReference {
   };
 }
 
-/** The first image a pipeline step declares, where Crossplane v2 writes one: on the step, on its `step`, or on a function's own `spec.pipeline`. */
-function imageOf(step: Record<string, unknown>, depth = 0): string | undefined {
+/** A digest as a registry reports it: an algorithm, a colon and its hex digits. */
+const DIGEST = /^[a-z0-9]+:[A-Za-z0-9=_-]+$/;
+
+/**
+ * The package a `pkg.crossplane.io/v1` `Function` runs, from the fields it
+ * writes: the version is the tag of `status.resolvedPackage`, else of
+ * `spec.package`; the digest is the one of `status.resolvedPackage`, else of
+ * `spec.package`, else `status.currentIdentifier`.
+ */
+export function packageOf(fn: ClusterObject): ImageReference {
+  const asked = parseImageReference(stringAt(fn, ['spec', 'package']) ?? '');
+  const running = parseImageReference(stringAt(fn, ['status', 'resolvedPackage']) ?? '');
+  const identifier = stringAt(fn, ['status', 'currentIdentifier']);
+  const digest = running.digest ?? asked.digest ?? (identifier !== undefined && DIGEST.test(identifier) ? identifier : undefined);
+  return {
+    ...(running.version === undefined && asked.version === undefined ? {} : { version: running.version ?? asked.version }),
+    ...(digest === undefined ? {} : { digest }),
+  };
+}
+
+/** The image a pipeline step declares inline, where a step object writes one: on the step or on its `step`. */
+function inlineImageOf(step: Record<string, unknown>): string | undefined {
   const nested = isRecord(step.step) ? step.step.image : undefined;
-  const own = typeof step.image === 'string' ? step.image : nested;
-  if (typeof own === 'string' && own !== '') {
-    return own;
-  }
-  const spec = step.spec;
-  const pipeline = isRecord(spec) && Array.isArray(spec.pipeline) && depth === 0 ? spec.pipeline : [];
-  for (const entry of pipeline.filter(isRecord)) {
-    const image = imageOf(entry, depth + 1);
-    if (image !== undefined) {
-      return image;
-    }
-  }
-  return undefined;
+  const image = typeof step.image === 'string' ? step.image : nested;
+  return typeof image === 'string' && image !== '' ? image : undefined;
 }
 
 /** One step of a composition pipeline, as the Pipeline tab shows it. */
 export interface PipelineStepSummary {
-  /** The step's name: `step` when it is a name, else the `name` of the `step` object. */
+  /** The step's name: the function its `functionRef` names, `step` when it is a name, else the `name` of the `step` object. */
   name: string;
   /** The composition function the step runs, when it names one. */
   functionName?: string;
-  /** The tag of the function's image, when it declares one. */
+  /** The tag of the function's package, when it declares one. */
   version?: string;
-  /** The digest the function's image is pinned to, when it declares one. */
+  /** The digest the function's package is pinned to, when the cluster reports one. */
   digest?: string;
   /** The health of the function, read from the conditions of its object. */
   health: NodeHealth;
@@ -352,10 +361,22 @@ function stringAt(record: unknown, path: readonly string[]): string | undefined 
   return typeof current === 'string' && current !== '' ? current : undefined;
 }
 
-/** The name of a pipeline step: `step` when it is a name, else the `name` of the `step` object, else `step <n>`. */
+/**
+ * The name of the composition function a pipeline step runs: the `name` of
+ * its `functionRef`, `step` when it is a name, else the `name` of its `step`
+ * object.
+ */
+function functionRefOf(step: Record<string, unknown>): string | undefined {
+  const byRef = stringAt(step, ['functionRef', 'name']);
+  if (byRef !== undefined) {
+    return byRef;
+  }
+  return typeof step.step === 'string' ? stringAt(step, ['step']) : stringAt(step, ['step', 'name']);
+}
+
+/** The name of a pipeline step: the function it names, else `step <n>`. */
 function stepNameOf(step: Record<string, unknown>, index: number): string {
-  const named = stringAt(step, ['step']) ?? stringAt(step, ['step', 'name']);
-  return named ?? `step ${index + 1}`;
+  return functionRefOf(step) ?? `step ${index + 1}`;
 }
 
 /**
@@ -365,8 +386,8 @@ function stepNameOf(step: Record<string, unknown>, index: number): string {
  * composite's `spec.crossplane`; the revision's number and steps from the
  * `CompositionRevision` `revision`, when the cluster returned one; and each
  * step's function version, digest and health from the `Function` of
- * `functions` whose name the step carries, or from the image of a step
- * declared inline. Nothing is mutated, and a revision or function that was
+ * `functions` whose name the step's `functionRef`, or its `step`, carries,
+ * or from the image of a step declared inline. Nothing is mutated, and a revision or function that was
  * not given leaves the fields it would have filled out.
  */
 export function extractPipelineSummary(
@@ -384,9 +405,10 @@ export function extractPipelineSummary(
   const pipeline = isRecord(revisionSpec) && Array.isArray(revisionSpec.pipeline) ? revisionSpec.pipeline : [];
   const steps = pipeline.filter(isRecord).map((step, index) => {
     const name = stepNameOf(step, index);
-    // A step named by a string runs the function of that name; a step object is declared inline.
-    const fn = typeof step.step === 'string' ? functions.find((candidate) => stringAt(candidate, ['metadata', 'name']) === step.step) : undefined;
-    const { version, digest } = parseImageReference(imageOf(fn ?? step) ?? '');
+    // A step that names a function runs the `Function` object of that name; a step object with an image is declared inline.
+    const ref = functionRefOf(step);
+    const fn = ref === undefined ? undefined : functions.find((candidate) => stringAt(candidate, ['metadata', 'name']) === ref);
+    const { version, digest } = fn === undefined ? parseImageReference(inlineImageOf(step) ?? '') : packageOf(fn);
     return {
       name,
       ...(fn === undefined ? {} : { functionName: stringAt(fn, ['metadata', 'name']) }),
