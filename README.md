@@ -64,7 +64,9 @@ same bundle works with any Crossplane v2 installation and any composition.
 - **Headlamp Map source**. Registers a native `{ id, label, icon, useData }` `Crossplane` source
   in Headlamp's built-in Map, wrapping every object in a real Headlamp `KubeObject`
   (`K8s.ResourceClasses` / `K8s.crd.makeCustomResourceClass`) so clicking any Crossplane node opens
-  Headlamp's resource drawer.
+  Headlamp's resource drawer. Every edge carries the worst status of the two nodes it joins, a second
+  source, `Crossplane (failing paths only)`, hides the healthy subtrees, Crossplane kinds get the
+  Crossplane icon and each node has a glance with its `Ready` and `Synced` conditions and root cause.
 - **RBAC holes are visible, not hidden.** A composed resource the plugin may not list is shown as
   *not readable*, and a reference whose object does not exist as *missing*. Neither is dropped from
   the tree, so a trace never looks healthy because of a missing permission.

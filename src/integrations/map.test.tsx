@@ -2,30 +2,52 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { GraphEdge, GraphNode, GraphNodeStatus } from '@kinvolk/headlamp-plugin/lib/components/resourceMap/graph/graphModel';
 import type { CRClassArgs } from '@kinvolk/headlamp-plugin/lib/lib/k8s/crd';
 import { KubeObject } from '@kinvolk/headlamp-plugin/lib/lib/k8s/KubeObject';
+import type { Glance, IconDefinition } from '@kinvolk/headlamp-plugin/lib/components/resourceMap/graphViewSlice';
 import type { MapSource } from '../headlamp-ext.d';
+import type { HeadlampRegistry } from '../headlamp/capabilities';
 import { nodeId } from '../trace/build';
 import type { K8sEvent, K8sObject } from '../trace/types';
 import type { ClusterSnapshot } from '../xr/loader';
 import type { HeadlampK8s, HeadlampKubeObjectClass, SdkK8sFits } from '../xr/headlamp';
 import { mapEdgeId } from '../map/source';
+import { statusEdges } from './map-helpers';
+import { statusColors } from '../ui/theme';
 import { fakeApiProxy, fakePluginLibrary, withoutRegisterFunctions, type FakeApiResponse, type FakePluginLibrary } from '../testing/headlamp-fakes';
 import {
   apiGroupVersion,
   createCrossplaneMapSource,
   crossplaneMapGraph,
+  CrossplaneGlance,
+  FAILING_PATHS_SOURCE_ID,
+  FAILING_PATHS_SOURCE_LABEL,
+  GLANCE_ID,
   graphNodeStatus,
   headlampKubeObjectWrapper,
   loadCrossplaneMapSnapshot,
   MAP_SOURCE_ID,
   MAP_SOURCE_LABEL,
+  registerCrossplaneGlance,
+  registerCrossplaneKindIcons,
   registerCrossplaneMapSource,
   type CrossplaneGraphNodeData,
   type KubeObjectWrapper,
+  type MapSourceLibrary,
 } from './map';
+import {
+  discoveredCrossplaneKinds,
+  edgeColor,
+  edgeDataOf,
+  filterFailingPaths,
+  isManagedResourceGroup,
+  registerKindIcons,
+  rootCauseSummary,
+  type CrossplaneGraphEdgeData,
+} from './map-helpers';
 
 /**
  * The SDK's `KubeObject` class, as the fake classes of the `K8s` below extend it.
@@ -167,11 +189,16 @@ function linked(edges: readonly GraphEdge[]): [string, string][] {
   return edges.map((edge) => [edge.source, edge.target]);
 }
 
+/** The data of each edge, keyed by the node it reaches, as `crossplaneMapGraph` wrote it. */
+function edgeDataByTarget(edges: readonly GraphEdge[]): Record<string, CrossplaneGraphEdgeData> {
+  return Object.fromEntries(edges.map((edge) => [edge.target, edgeDataOf(edge)]));
+}
+
 /** A map source library with the `register*` functions of the fake, and `K8s`, as a Headlamp that exposes it to plugins has it. */
 type FakePluginLibraryWithK8s = FakePluginLibrary & { K8s: HeadlampK8s };
 
 /** A map source that is registered, as `registerCrossplaneMapSource` returns one. */
-function registered(library: FakePluginLibrary | FakePluginLibraryWithK8s): MapSource {
+function registered(library: HeadlampRegistry): MapSource {
   const source = registerCrossplaneMapSource(library);
   if (!source) {
     throw new Error('The map source was not registered');
@@ -513,15 +540,22 @@ function clusterAnswers(fixture: Fixture): Record<string, unknown> {
 }
 
 describe('registerCrossplaneMapSource', () => {
-  it('registers one source of the shape Headlamp loads, { id, label, icon, useData }, and not { name, load }', () => {
+  it('registers the complete source, and beside it the failing-paths one, each of the shape Headlamp loads, { id, label, icon, useData }, and not { name, load }', () => {
     const library = fakePluginLibrary();
 
     const source = registered(library);
 
-    expect(library.mapSources).toEqual([source]);
+    // The failing-paths view is opt-in: a second source the map lists beside the complete one.
+    expect(library.mapSources).toHaveLength(2);
+    expect(library.mapSources[0]).toBe(source);
+    expect(library.mapSources[1]).toMatchObject({ id: FAILING_PATHS_SOURCE_ID, label: FAILING_PATHS_SOURCE_LABEL });
+    expect('useData' in library.mapSources[1] && typeof library.mapSources[1].useData).toBe('function');
+    expect(library.mapSources[1]).not.toHaveProperty('name');
+    expect(library.mapSources[1]).not.toHaveProperty('load');
     expect(source).toMatchObject({ id: MAP_SOURCE_ID, label: MAP_SOURCE_LABEL });
     expect(MAP_SOURCE_ID).toBe('crossplane');
     expect(MAP_SOURCE_LABEL).toBe('Crossplane');
+    expect(FAILING_PATHS_SOURCE_ID).toBe('crossplane-failing-paths');
     expect(typeof source.useData).toBe('function');
     expect(source).not.toHaveProperty('name');
     expect(source).not.toHaveProperty('load');
@@ -553,9 +587,54 @@ describe('registerCrossplaneMapSource', () => {
     const withoutK8s = fakePluginLibrary();
 
     expect(registered(withK8s)).toMatchObject({ id: MAP_SOURCE_ID, label: MAP_SOURCE_LABEL, useData: expect.any(Function) });
-    expect(withK8s.mapSources).toHaveLength(1);
+    expect(withK8s.mapSources.map((source) => source.id)).toEqual([MAP_SOURCE_ID, FAILING_PATHS_SOURCE_ID]);
     expect(registered(withoutK8s)).toMatchObject({ id: MAP_SOURCE_ID, label: MAP_SOURCE_LABEL, useData: expect.any(Function) });
-    expect(withoutK8s.mapSources).toHaveLength(1);
+    expect(withoutK8s.mapSources.map((source) => source.id)).toEqual([MAP_SOURCE_ID, FAILING_PATHS_SOURCE_ID]);
+  });
+
+  it('registers the kind icon and the glance through the same call, gated by the functions the Headlamp offers', () => {
+    const library = fakePluginLibrary();
+
+    registered(library);
+
+    // `registerKindIcon` is called for the definition kind every Crossplane installation has; the composite and
+    // managed resource kinds are the cluster's own and are registered as the map discovers them.
+    expect(library.kindIcons).toHaveLength(1);
+    expect(library.kindIcons[0].slice(0, 1)).toEqual(['CompositeResourceDefinition']);
+    expect(library.kindIcons[0][2]).toBe('apiextensions.crossplane.io');
+    expect(renderToStaticMarkup(library.kindIcons[0][1].icon)).toContain('fill="currentColor"');
+    expect(library.glances).toHaveLength(1);
+    expect(library.glances[0]).toMatchObject({ id: GLANCE_ID, component: expect.any(Function) });
+  });
+
+  it('registers no kind icon and no glance in a Headlamp without the two functions, and still the map sources', () => {
+    const library = fakePluginLibrary();
+    const older = withoutRegisterFunctions(library, 'registerKindIcon', 'registerKubeObjectGlance');
+
+    expect(registered(older)).toMatchObject({ id: MAP_SOURCE_ID });
+
+    expect(library.kindIcons).toEqual([]);
+    expect(library.glances).toEqual([]);
+  });
+
+  it('registers each alone, where the Headlamp offers only one of the two', () => {
+    const iconsOnly = withoutRegisterFunctions(fakePluginLibrary(), 'registerKubeObjectGlance');
+    const glanceOnly = withoutRegisterFunctions(fakePluginLibrary(), 'registerKindIcon');
+
+    registered(iconsOnly);
+    registered(glanceOnly);
+
+    expect(iconsOnly.kindIcons).toHaveLength(1);
+    expect(iconsOnly.glances).toEqual([]);
+    expect(glanceOnly.kindIcons).toEqual([]);
+    expect(glanceOnly.glances).toHaveLength(1);
+  });
+
+  it('registers nothing of the two for a library that is not an object, without throwing', () => {
+    for (const registry of [null, undefined] as const) {
+      expect(registerCrossplaneKindIcons(registry)).toBe(false);
+      expect(registerCrossplaneGlance(registry)).toBeNull();
+    }
   });
 });
 
@@ -664,5 +743,306 @@ describe('the map source data', () => {
     ]);
     expect([...snapshot.unreadableIds]).toEqual([CHILDREN[1]]);
     expect(snapshot.composites).toHaveLength(1);
+  });
+});
+
+describe('the status of an edge', () => {
+  it('is ready on every edge of the healthy fixture, in the calm colour of the palette', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy), wrapperOf(K8S.k8s));
+
+    expect(graph.edges).toHaveLength(4);
+    const byTarget = edgeDataByTarget(graph.edges);
+    for (const edge of graph.edges) {
+      expect(edgeDataOf(edge)).toEqual({
+        status: 'ready',
+        sourceStatus: 'ready',
+        targetStatus: 'ready',
+        // The composite is Ready; the nine-state status is the worse of it and the child's own.
+        nodeStatus: data(nodeOf(graph.nodes, edge.target)).nodeStatus,
+        failing: false,
+        color: statusColors.ready.accent,
+        strokeWidth: 1.5,
+        dashed: false,
+      });
+    }
+    // The Deployment is Ready in the trace's terms; the other children carry no Ready condition and are Unknown.
+    expect(byTarget[CHILDREN[0]].nodeStatus).toBe('Ready');
+    expect(byTarget[CHILDREN[1]].nodeStatus).toBe('Unknown');
+  });
+
+  it('takes the worse of the two nodes it connects: failing and red to the failing Deployment, ready to the healthy children', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['failing-managed']), wrapperOf(K8S.k8s));
+    const byTarget = edgeDataByTarget(graph.edges);
+
+    expect(byTarget[CHILDREN[0]]).toMatchObject({
+      status: 'failing',
+      sourceStatus: 'failing',
+      targetStatus: 'failing',
+      nodeStatus: 'Failing',
+      failing: true,
+      color: '#dc2626',
+      strokeWidth: 2.5,
+      dashed: false,
+    });
+    // The edge takes the worse of its two nodes: the composite is failing through its child, so
+    // the edges to the healthy children carry that failure too, while naming the child ready.
+    for (const child of CHILDREN.slice(1)) {
+      expect(byTarget[child]).toMatchObject({
+        status: 'failing',
+        sourceStatus: 'failing',
+        targetStatus: 'ready',
+        failing: true,
+        color: '#dc2626',
+        strokeWidth: 2.5,
+        dashed: false,
+      });
+    }
+    expect(byTarget[CHILDREN[0]].targetStatus).toBe('failing');
+  });
+
+  it('is missing and dashed to the absent HTTPRoute of the missing-ref fixture, and of one colour to the rest', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['missing-ref']), wrapperOf(K8S.k8s));
+    const byTarget = edgeDataByTarget(graph.edges);
+
+    // Missing ranks over the composite's own failure, so the edge is missing, dashed, in the missing colour.
+    expect(byTarget[CHILDREN[1]]).toMatchObject({
+      status: 'missing',
+      sourceStatus: 'failing',
+      targetStatus: 'missing',
+      nodeStatus: 'Missing',
+      failing: true,
+      color: statusColors.missing.accent,
+      strokeWidth: 2.5,
+      dashed: true,
+    });
+    // The edges to the present children carry the composite's failure, in the failing colour.
+    expect(byTarget[CHILDREN[0]]).toMatchObject({ status: 'failing', color: statusColors.failing.accent, dashed: false });
+  });
+
+  it('is not readable, in the error colour of a forbidden path, to a reference the user may not list', () => {
+    const fixture = FIXTURES['missing-ref'];
+    const snapshot = snapshotOf(fixture, new Set([CHILDREN[0]]));
+    snapshot.objects = fixture.objects.filter((object) => object.kind !== 'Deployment');
+    const graph = crossplaneMapGraph(snapshot, wrapperOf(K8S.k8s));
+
+    expect(edgeDataByTarget(graph.edges)[CHILDREN[0]]).toMatchObject({
+      status: 'not-readable',
+      sourceStatus: 'failing',
+      targetStatus: 'not-readable',
+      // The worse of the composite's nine-state status and the child's Forbidden.
+      nodeStatus: data(nodeOf(graph.nodes, APP)).nodeStatus,
+      failing: true,
+      color: statusColors['not-readable'].accent,
+      strokeWidth: 2.5,
+      dashed: true,
+    });
+    expect(data(nodeOf(graph.nodes, CHILDREN[0])).nodeStatus).toBe('Forbidden');
+    // Each edge is in the colour of its own status: the forbidden path, the failing composite, the absent HTTPRoute.
+    expect(new Set(graph.edges.map((edge) => edgeDataOf(edge).color))).toEqual(
+      new Set([statusColors['not-readable'].accent, statusColors.failing.accent, statusColors.missing.accent])
+    );
+  });
+
+  it('ranks the statuses missing over not-readable over failing over unknown over ready', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy));
+    const node = (id: string, status: 'missing' | 'not-readable' | 'failing' | 'unknown' | 'ready'): GraphNode => ({
+      ...nodeOf(graph.nodes, APP),
+      id,
+      data: { ...data(nodeOf(graph.nodes, APP)), status },
+    });
+    const edges = statusEdges(
+      [node('a', 'missing'), node('b', 'not-readable'), node('c', 'failing'), node('d', 'unknown'), node('e', 'ready')],
+      [
+        { id: 'ab', source: 'a', target: 'b' },
+        { id: 'bc', source: 'b', target: 'c' },
+        { id: 'cd', source: 'c', target: 'd' },
+        { id: 'de', source: 'd', target: 'e' },
+      ]
+    );
+    expect(edges.map((edge) => edgeDataOf(edge).status)).toEqual(['missing', 'not-readable', 'failing', 'unknown']);
+    for (const status of ['missing', 'not-readable', 'failing', 'unknown', 'ready'] as const) {
+      expect(edgeColor(status)).toBe(statusColors[status].accent);
+    }
+  });
+
+  it('carries unknown on an edge with an end that is not a node of the graph, and keeps the data the edge had', () => {
+    const edges = statusEdges([], [{ id: 'x->y', source: 'x', target: 'y', data: { label: 'owns' } }]);
+
+    expect(edgeDataOf(edges[0])).toMatchObject({ label: 'owns', status: 'unknown', failing: false });
+  });
+});
+
+describe('filterFailingPaths', () => {
+  it('keeps the composite and its failing Deployment of the failing-managed fixture, and drops the healthy children', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['failing-managed']), wrapperOf(K8S.k8s));
+    const before = JSON.stringify(graph.nodes.map((node) => node.data));
+
+    const focused = filterFailingPaths(graph);
+
+    expect(JSON.stringify(graph.nodes.map((node) => node.data))).toBe(before);
+    expect(labelled(focused.nodes)).toEqual(['App/demo-app', 'Deployment/demo-app']);
+    expect(linked(focused.edges)).toEqual([[APP, CHILDREN[0]]]);
+    expect(focused.nodes).toEqual(graph.nodes.slice(0, 2));
+  });
+
+  it('keeps only the composite and the absent HTTPRoute of the missing-ref fixture', () => {
+    const focused = filterFailingPaths(crossplaneMapGraph(snapshotOf(FIXTURES['missing-ref']), wrapperOf(K8S.k8s)));
+
+    expect(labelled(focused.nodes)).toEqual(['App/demo-app', 'HTTPRoute/demo-app']);
+    expect(linked(focused.edges)).toEqual([[APP, CHILDREN[1]]]);
+  });
+
+  it('gives an empty graph for the healthy fixture, where nothing fails', () => {
+    const focused = filterFailingPaths(crossplaneMapGraph(snapshotOf(FIXTURES.healthy), wrapperOf(K8S.k8s)));
+
+    expect(focused).toEqual({ nodes: [], edges: [] });
+  });
+
+  it('drops a healthy composite whole, beside one that fails, and keeps the way down to a failure nested under a healthy child', () => {
+    // A tree of three levels: the composite, a healthy child and a failing grandchild under it.
+    const node = (id: string, status: string): GraphNode => ({
+      id,
+      label: id,
+      status: 'success',
+      data: { ...data(nodeOf(crossplaneMapGraph(snapshotOf(FIXTURES.healthy)).nodes, APP)), status },
+    });
+    const graph = {
+      nodes: [node('ok-root', 'ready'), node('ok-child', 'ready'), node('root', 'failing'), node('child', 'ready'), node('leaf', 'missing'), node('stray', 'ready')],
+      edges: [
+        { id: 'a', source: 'ok-root', target: 'ok-child' },
+        { id: 'b', source: 'root', target: 'child' },
+        { id: 'c', source: 'child', target: 'leaf' },
+        { id: 'd', source: 'child', target: 'stray' },
+      ],
+    };
+
+    const focused = filterFailingPaths(graph);
+
+    expect(focused.nodes.map((candidate) => candidate.id)).toEqual(['root', 'child', 'leaf']);
+    expect(focused.edges.map((edge) => edge.id)).toEqual(['b', 'c']);
+    expect(graph.nodes).toHaveLength(6);
+  });
+});
+
+describe('the failing-paths source', () => {
+  function failingPathsGraphFor(fixture: Fixture) {
+    const source = createCrossplaneMapSource({ ApiProxy: fakeApiProxy(serving(clusterAnswers(fixture))), K8s: K8S.k8s }, { failingPathsOnly: true });
+    const { result } = renderHook(() => source.useData());
+    return result;
+  }
+
+  it('draws the failing paths only: the composite and its failing Deployment, nothing of the healthy children', async () => {
+    const result = failingPathsGraphFor(FIXTURES['failing-managed']);
+
+    await waitFor(() => expect(result.current).not.toBeNull());
+    expect(labelled(result.current?.nodes ?? [])).toEqual(['App/demo-app', 'Deployment/demo-app']);
+    expect(linked(result.current?.edges ?? [])).toEqual([[APP, CHILDREN[0]]]);
+    expect(edgeDataOf(result.current?.edges?.[0] ?? { id: '', source: '', target: '' })).toMatchObject({ status: 'failing', failing: true });
+  });
+
+  it('draws an empty graph for a healthy cluster', async () => {
+    const result = failingPathsGraphFor(FIXTURES.healthy);
+
+    await waitFor(() => expect(result.current).not.toBeNull());
+    expect(result.current).toEqual({ nodes: [], edges: [] });
+  });
+});
+
+describe('the glance', () => {
+  function glanceOf(graph: { nodes: GraphNode[] }, id: string): string {
+    return renderToStaticMarkup(CrossplaneGlance({ node: nodeOf(graph.nodes, id) }) as ReactElement);
+  }
+
+  it('shows the Ready and Synced conditions of the node and the one-line root cause of its subtree', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES['failing-managed']), wrapperOf(K8S.k8s));
+
+    const html = glanceOf(graph, APP);
+
+    expect(html).toContain('Ready');
+    expect(html).toContain('False');
+    expect(html).toContain('Synced');
+    expect(html).toContain('Root cause');
+    expect(html).toContain('Deployment/demo-app');
+    expect(html).toContain('Failed to pull image');
+    expect(rootCauseSummary(data(nodeOf(graph.nodes, APP)))).toBe('Deployment/demo-app: Failed to pull image "ghcr.io/example/demo-app:v9.9.9": not found');
+  });
+
+  it('says none for a condition the object does not have, and shows no root cause on a healthy node', () => {
+    const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy), wrapperOf(K8S.k8s));
+
+    const html = glanceOf(graph, CHILDREN[3]);
+
+    expect(html).toContain('Ready');
+    expect(html).toContain('none');
+    expect(html).not.toContain('Root cause');
+    expect(rootCauseSummary(data(nodeOf(graph.nodes, CHILDREN[3])))).toBeUndefined();
+  });
+
+  it('is registered as a glance of the SDK\'s shape, and answers null for a node that is not one of this plugin\'s', () => {
+    const library = fakePluginLibrary();
+    const glance = registerCrossplaneGlance(library);
+
+    expect(glance).toBe(library.glances[0]);
+    expect(glance).toMatchObject({ id: GLANCE_ID } satisfies Pick<Glance, 'id'>);
+    expect(glance && renderToStaticMarkup(glance.component({ node: { id: 'pod', label: 'pod', data: { kind: 'Pod' } } }))).toBe('');
+    expect(glance && renderToStaticMarkup(glance.component({ node: { id: 'pod', label: 'pod' } }))).toBe('');
+  });
+});
+
+describe('the kind icons of the discovered kinds', () => {
+  it('names every composite kind, and every managed resource kind of a Crossplane group, once each and composites first', () => {
+    const snapshot = snapshotOf(FIXTURES.healthy);
+    const instance: K8sObject = { apiVersion: 'ec2.aws.upbound.io/v1beta1', kind: 'Instance', metadata: { name: 'demo-app' } };
+    const bucket: K8sObject = { apiVersion: 'bucket.azure.crossplane.io/v1beta1', kind: 'Bucket', metadata: { name: 'demo-app-2' } };
+    const composition: K8sObject = { apiVersion: 'apiextensions.crossplane.io/v1', kind: 'Composition', metadata: { name: 'demo' } };
+    const provider: K8sObject = { apiVersion: 'pkg.crossplane.io/v1', kind: 'Provider', metadata: { name: 'upbound' } };
+    snapshot.objects = [...snapshot.objects, instance, bucket, composition, provider];
+
+    expect(discoveredCrossplaneKinds(snapshot)).toEqual([
+      { kind: 'App', apiGroup: 'platform.example.io' },
+      // The managed resource kinds follow, in the order of the snapshot's objects.
+      { kind: 'Instance', apiGroup: 'ec2.aws.upbound.io' },
+      { kind: 'Bucket', apiGroup: 'bucket.azure.crossplane.io' },
+      { kind: 'Composition', apiGroup: 'apiextensions.crossplane.io' },
+      { kind: 'Provider', apiGroup: 'pkg.crossplane.io' },
+    ]);
+    expect(isManagedResourceGroup('apps')).toBe(false);
+    expect(isManagedResourceGroup('crossplane.io')).toBe(true);
+  });
+
+  it('registers the icon under `apiGroup/kind`, as Headlamp matches it, and not twice for a kind', () => {
+    const registered: [string, IconDefinition, string | undefined][] = [];
+    const registerKindIcon = ((kind: string, definition: IconDefinition, apiGroup?: string) => {
+      registered.push([kind, definition, apiGroup]);
+    }) satisfies NonNullable<MapSourceLibrary['registerKindIcon']>;
+    const definition: IconDefinition = { icon: 'the Crossplane logo' };
+    const keys = discoveredCrossplaneKinds(snapshotOf(FIXTURES.healthy));
+
+    const registeredKinds = new Set<string>();
+    expect(registerKindIcons(registerKindIcon, definition, keys, registeredKinds)).toBe(1);
+    // The kinds a second load discovers again are not registered twice.
+    expect(registerKindIcons(registerKindIcon, definition, [...keys, ...keys], registeredKinds)).toBe(0);
+
+    expect(registered).toEqual([['App', definition, 'platform.example.io']]);
+  });
+
+  it('are registered by the map source, once per kind, as the graph loads, and not in a Headlamp without registerKindIcon', async () => {
+    const library = fakePluginLibrary();
+    const { registerKindIcon } = library;
+    const source = createCrossplaneMapSource({ ApiProxy: fakeApiProxy(serving(clusterAnswers(FIXTURES.healthy))), registerKindIcon });
+    const { result, rerender } = renderHook(() => source.useData());
+
+    await waitFor(() => expect(result.current).not.toBeNull());
+    rerender();
+    await waitFor(() => expect(result.current).not.toBeNull());
+
+    expect(library.kindIcons).toHaveLength(1);
+    expect(library.kindIcons[0].slice(0, 1)).toEqual(['App']);
+    expect(library.kindIcons[0][2]).toBe('platform.example.io');
+
+    const plain = createCrossplaneMapSource({ ApiProxy: fakeApiProxy(serving(clusterAnswers(FIXTURES.healthy))) });
+    const { result: without } = renderHook(() => plain.useData());
+    await waitFor(() => expect(without.current).not.toBeNull());
+    expect(library.kindIcons).toHaveLength(1);
   });
 });

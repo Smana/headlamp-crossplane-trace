@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { Headlamp } from '@kinvolk/headlamp-plugin/lib';
 import { CrossplaneTracePlugin, PLUGIN_ID } from './index';
 import type { FakePluginLibrary } from './testing/headlamp-fakes';
-import { MAP_SOURCE_ID, MAP_SOURCE_LABEL } from './integrations/map';
+import { FAILING_PATHS_SOURCE_ID, FAILING_PATHS_SOURCE_LABEL, MAP_SOURCE_ID, MAP_SOURCE_LABEL } from './integrations/map';
 import {
   FALLBACK_SIDEBAR_ICON,
   SIDEBAR_ICON,
@@ -101,16 +101,22 @@ describe('the plugin entrypoint', () => {
     expect(headlamp.sidebar.map((entry) => [entry.label, entry.icon])).toEqual([['Crossplane', 'crossplane:logo']]);
     expect(headlamp.routes.map((route) => route.path)).toEqual(ROUTES);
     expect(typeof headlamp.routes[0].component).toBe('function');
-    expect(headlamp.mapSources).toHaveLength(1);
+    // The complete source, and beside it the opt-in one that draws the failing paths only.
+    expect(headlamp.mapSources).toHaveLength(2);
     expect(headlamp.mapSources[0]).toMatchObject({ id: MAP_SOURCE_ID, label: MAP_SOURCE_LABEL });
+    expect(headlamp.mapSources[1]).toMatchObject({ id: FAILING_PATHS_SOURCE_ID, label: FAILING_PATHS_SOURCE_LABEL });
     expect(MAP_SOURCE_ID).toBe('crossplane');
     expect(MAP_SOURCE_LABEL).toBe('Crossplane');
-    // Headlamp's `GraphSources.tsx` loads `{ id, label, useData }` and skips a source without `useData`.
-    expect(typeof headlamp.mapSources[0].useData).toBe('function');
-    expect(headlamp.mapSources[0]).not.toHaveProperty('name');
-    expect(headlamp.mapSources[0]).not.toHaveProperty('load');
-    // The source's icon is the Crossplane logo the sidebar entry shows.
-    expect(renderToStaticMarkup(headlamp.mapSources[0].icon)).toContain('fill="currentColor"');
+    expect(FAILING_PATHS_SOURCE_ID).toBe('crossplane-failing-paths');
+    expect(FAILING_PATHS_SOURCE_LABEL).toBe('Crossplane (failing paths only)');
+    for (const source of headlamp.mapSources) {
+      // Headlamp's `GraphSources.tsx` loads `{ id, label, useData }` and skips a source without `useData`.
+      expect(typeof source.useData).toBe('function');
+      expect(source).not.toHaveProperty('name');
+      expect(source).not.toHaveProperty('load');
+      // The source's icon is the Crossplane logo the sidebar entry shows.
+      expect(renderToStaticMarkup(source.icon)).toContain('fill="currentColor"');
+    }
   });
 
   it('names the fallback icon, and registers no icon, in a Headlamp without Iconify.addIcon', () => {
