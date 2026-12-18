@@ -125,7 +125,7 @@ describe('the provider-side rules', () => {
 
       expect(diagnosis?.evidence).toEqual([
         'Provider config: ProviderConfig default in namespace demo',
-        'Referenced by: spec.providerConfigRef (not set, so Crossplane\'s default, default; the object was not passed)',
+        'Referenced by: spec.providerConfigRef (Crossplane\'s default, default; the object was not passed)',
         'Event: CannotConnectToProvider: connect failed: cannot get ProviderConfig "default": not found',
       ]);
     });
@@ -228,8 +228,9 @@ describe('the provider-side rules', () => {
       const other = provider(AWAITING_ACTIVATION, 'network-provider');
       const naming = { ...DEFINITION, spec: { ...DEFINITION.spec, providerRef: { name: 'network-provider' } } };
 
+      const broken = provider([condition('Installed', 'True', 'Installed'), condition('Healthy', 'False', 'UnhealthyRevision', 'health check failed')], 'network-provider');
       expect(providerUnhealthyRule(bucket(), context([BUCKET, naming, PROVIDER, other]))).toEqual([]);
-      const [diagnosis] = providerUnhealthyRule(bucket(), context([BUCKET, naming, provider(AWAITING_ACTIVATION), PROVIDER]));
+      const [diagnosis] = providerUnhealthyRule(bucket(), context([BUCKET, naming, broken, provider(AWAITING_ACTIVATION)]));
       expect(diagnosis?.evidence[0]).toBe('Provider: Provider/network-provider');
     });
 

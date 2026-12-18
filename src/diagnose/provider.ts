@@ -160,12 +160,18 @@ function isManagedResource(node: RolledUpNode, related: readonly K8sObject[]): b
   return isRecord(spec.providerConfigRef) || Array.isArray(spec.managementPolicies) || isRecord(spec.forProvider);
 }
 
-/** What a managed resource's `spec.providerConfigRef` names. A namespaced resource defaults to `ProviderConfig`, a cluster-scoped one to `ClusterProviderConfig`, and both to the name `default`. */
-function providerConfigRef(node: RolledUpNode, own: K8sObject | undefined): { kind: string; name: string; explicit: boolean } {
-  const ref = own === undefined ? {} : specOf(own).providerConfigRef;
+/**
+ * What a managed resource's `spec.providerConfigRef` names. A namespaced
+ * resource defaults to `ProviderConfig`, a cluster-scoped one to
+ * `ClusterProviderConfig`, and both to the name `default`. `set` is whether
+ * the object names the reference; it is `false` too when the caller did not
+ * pass the object, in which case the rule says so in its evidence.
+ */
+function providerConfigRef(node: RolledUpNode, own: K8sObject | undefined): { kind: string; name: string; set: boolean } {
+  const ref = own === undefined ? undefined : specOf(own).providerConfigRef;
   const record = isRecord(ref) ? ref : {};
   const kind = stringField(record, 'kind') ?? (node.namespace === '' ? CLUSTER_PROVIDER_CONFIG : 'ProviderConfig');
-  return { kind, name: stringField(record, 'name') ?? DEFAULT_PROVIDER_CONFIG, explicit: isRecord(ref) };
+  return { kind, name: stringField(record, 'name') ?? DEFAULT_PROVIDER_CONFIG, set: isRecord(ref) };
 }
 
 /** Whether a provider config is the one a node refers to: same kind and name; a namespaced one must also be in the node's namespace, where its managed resource looks it up. */
@@ -193,6 +199,17 @@ function connectFailures(node: RolledUpNode, own: K8sObject | undefined): string
           .filter((condition) => condition.status !== 'True' && mentionsMissingProviderConfig(condition.message))
           .map((condition) => conditionLine(condition.type, condition));
   return [...fromEvents, ...fromConditions];
+}
+
+/** The parenthesised note on the `spec.providerConfigRef` evidence line, when the reference is not read from the object itself. */
+function referenceNote(ref: { set: boolean }, objectNotPassed: boolean): string {
+  if (ref.set) {
+    return '';
+  }
+  if (objectNotPassed) {
+    return ` (Crossplane's default, ${DEFAULT_PROVIDER_CONFIG}; the object was not passed)`;
+  }
+  return ` (not set, so Crossplane's default, ${DEFAULT_PROVIDER_CONFIG})`;
 }
 
 /**
@@ -233,9 +250,7 @@ export const providerConfigMissingRule: Rule = (node, ctx) => {
       detail: `${describe(node.kind, node.name, node.namespace)} uses the provider configuration ${config}, which the cluster does not have. Create it, or point spec.providerConfigRef at one that exists.`,
       evidence: [
         `Provider config: ${config}`,
-        `Referenced by: spec.providerConfigRef${
-          ref.explicit ? '' : ` (not set, so Crossplane's default, ${DEFAULT_PROVIDER_CONFIG}${own === undefined ? '; the object was not passed' : ''})`
-        }`,
+        `Referenced by: spec.providerConfigRef${referenceNote(ref, own === undefined)}`,
         ...failures,
       ],
     },
