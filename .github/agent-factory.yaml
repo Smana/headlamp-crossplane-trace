@@ -1,1 +1,12 @@
 factory: gcp-0
+# Live test (2026-12-18), reverted after the session: this file holds the merge-policy bindings
+# while the Repository sets classAuthority: repository. docs-links is live, narrowed to README.md.
+mergePolicies:
+  - name: docs
+    mode: shadow
+    allowedFiles: ['^(README|CONTRIBUTING|SECURITY)\.md$']
+    maxModifiedLines: 100
+  - name: docs-links
+    mode: live
+    allowedFiles: ['^README\.md$']
+    maxModifiedLines: 5
