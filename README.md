@@ -378,7 +378,8 @@ a cluster-scoped composite in the `namespace` of its reference. A definition wit
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. To report a security
-problem, see [SECURITY.md](SECURITY.md).
+problem, see [SECURITY.md](SECURITY.md). For what changed in each release, see
+[CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
