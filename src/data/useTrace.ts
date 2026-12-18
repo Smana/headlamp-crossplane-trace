@@ -112,6 +112,12 @@ export interface TraceOptions {
   now?: () => number;
   /** Whether to watch the root and refetch when it changes; on by default. */
   watch?: boolean;
+  /**
+   * How long a node may stay not failing and not Ready before it is `Stuck`;
+   * ten minutes by default. A change reads the trace again, as a change of
+   * the root does, so that every node is evaluated with the new threshold.
+   */
+  stuckThresholdMs?: number;
 }
 
 /** The state of a `useTrace` call. */
@@ -171,7 +177,7 @@ export function refId(ref: TraceRef): string {
 export async function fetchTrace(
   fetcher: TraceFetcher,
   target: TraceTarget,
-  options: Pick<TraceOptions, 'now'> = {}
+  options: Pick<TraceOptions, 'now' | 'stuckThresholdMs'> = {}
 ): Promise<TraceLoad> {
   const run = limiter(MAX_CONCURRENT_REQUESTS);
   const objects = new Map<string, K8sObject>();
@@ -293,7 +299,7 @@ export async function fetchTrace(
   return {
     kind: 'trace',
     tree,
-    trace: rollup(tree, { now: options.now?.() }),
+    trace: rollup(tree, { now: options.now?.(), thresholdMs: options.stuckThresholdMs }),
     resourceVersion: typeof resourceVersion === 'string' ? resourceVersion : undefined,
   };
 }
@@ -565,7 +571,7 @@ export function useTrace(target: TraceTarget | null, options: TraceOptions = {})
     setLoading(true);
     // A trace of another target is never shown under this one's name.
     setState((previous) => (isTarget(previous, target) ? previous : { status: 'loading', target }));
-    void fetchTrace(fetcher, target, { now: options.now }).then(
+    void fetchTrace(fetcher, target, { now: options.now, stuckThresholdMs: options.stuckThresholdMs }).then(
       (result) => {
         if (cancelled || run !== currentRun.current) {
           return;
@@ -596,7 +602,7 @@ export function useTrace(target: TraceTarget | null, options: TraceOptions = {})
     return () => {
       cancelled = true;
     };
-  }, [fetcher, targetKey, revision]);
+  }, [fetcher, targetKey, revision, options.stuckThresholdMs]);
 
   const watching = state.status === 'loaded';
   useEffect(() => {

@@ -12,6 +12,7 @@ import {
 import type { SkippedDefinition } from '../trace/discover';
 import type { NodeStatus } from '../trace/status';
 import type { K8sCondition, K8sObject } from '../trace/types';
+import { stuckThresholdMs as thresholdMsOf, useCrossplaneSettings } from '../integrations/settings';
 import { STATUSES_WORST_FIRST, StatusBadge, StatusIcon, statusInk } from '../ui/StatusBadge';
 import { fontMono, fontSans } from '../ui/theme';
 import { clusterPath, currentCluster, traceRouteOf, type HeadlampPluginLib } from './headlamp';
@@ -47,6 +48,12 @@ export interface CompositeResourceListViewProps {
   rowHref?: (row: CompositeResourceRow) => string;
   /** The clock the Age column reads; `Date.now` by default. */
   now?: () => number;
+  /**
+   * Whether to leave out `Ready` composites while the URL names no status to
+   * show; the plugin's setting through the live wrapper. A status filter of
+   * the URL, `Ready` included, shows what it asks for.
+   */
+  hideReadyByDefault?: boolean;
 }
 
 /** The columns of the table, in order. */
@@ -61,6 +68,7 @@ export function CompositeResourceListView({
   onRetry,
   rowHref = (row) => traceRoute(row),
   now = Date.now,
+  hideReadyByDefault = false,
 }: CompositeResourceListViewProps) {
   const location = useLocation();
   const history = useHistory();
@@ -68,8 +76,14 @@ export function CompositeResourceListView({
   const sorted = useMemo(() => sortRowsWorstFirst(rows), [rows]);
   const kinds = useMemo(() => distinctSorted(rows.map((row) => row.kind)), [rows]);
   const namespaces = useMemo(() => distinctSorted(rows.map((row) => row.namespace)), [rows]);
-  const shown = useMemo(() => sorted.filter((row) => matchesListFilter(row, filter)), [sorted, filter]);
+  // Ready composites are hidden by the setting only while the URL names no status: a filter that asks for them shows them.
+  const hidingReady = hideReadyByDefault && filter.statuses.length === 0;
+  const shown = useMemo(
+    () => sorted.filter((row) => !(hidingReady && row.status.status === 'Ready') && matchesListFilter(row, filter)),
+    [sorted, filter, hidingReady]
+  );
   const counts = useMemo(() => countByStatus(sorted), [sorted]);
+  const hiddenReady = hidingReady ? counts.Ready : 0;
   const filtered = !sameListFilter(filter, NO_FILTER);
 
   // The URL is the one place the filter lives: writing it is how the view changes it, and
@@ -196,6 +210,17 @@ export function CompositeResourceListView({
             )}
           </Box>
         )}
+        {hiddenReady > 0 && (
+          // The setting hides rows the user may not know about: say how many, and offer to show them.
+          <Box role="status" aria-label="Hidden Ready composite resources" sx={styles.hidden}>
+            <Typography component="span" variant="body2">
+              {hiddenReady} Ready {plural(hiddenReady, 'composite resource is', 'composite resources are')} hidden by the plugin setting.
+            </Typography>
+            <Button size="small" onClick={() => write({ ...filter, statuses: [...STATUSES_WORST_FIRST] })}>
+              Show Ready
+            </Button>
+          </Box>
+        )}
         {(sorted.length > 0 || loading) && (
         <TableContainer>
           <Table size="small" sx={styles.table} aria-label="Composite resources">
@@ -234,7 +259,7 @@ export function CompositeResourceListView({
             No composite resources found.
           </Typography>
         )}
-        {!loading && sorted.length > 0 && shown.length === 0 && (
+        {!loading && sorted.length > 0 && shown.length === 0 && hiddenReady < sorted.length && (
           // Rows exist but the filter hides them all: offer to clear it, not the message of a cluster without composites.
           <Box sx={styles.emptyFilter}>
             <Typography component="p" sx={styles.emptyText}>
@@ -586,7 +611,15 @@ export interface CompositeResourceListProps {
 /** The live list: the composite resources of the cluster through `useCompositeResources`, each name linking to its trace. */
 export function CompositeResourceList({ lib, listAdapter, cache, now }: CompositeResourceListProps) {
   const cluster = currentCluster(lib.Utils) ?? '';
-  const { rows, skippedLegacyCluster, loading, error, refresh } = useCompositeResources({ cluster, listAdapter, cache, now });
+  // The plugin's settings: the stuck threshold every row's status is evaluated with, and whether Ready composites are hidden.
+  const settings = useCrossplaneSettings();
+  const { rows, skippedLegacyCluster, loading, error, refresh } = useCompositeResources({
+    cluster,
+    listAdapter,
+    cache,
+    now,
+    stuckThresholdMs: thresholdMsOf(settings),
+  });
   return (
     <CompositeResourceListView
       rows={rows}
@@ -596,6 +629,7 @@ export function CompositeResourceList({ lib, listAdapter, cache, now }: Composit
       onRetry={refresh}
       rowHref={(row) => traceHref(lib, row)}
       now={now}
+      hideReadyByDefault={settings.hideReadyByDefault}
     />
   );
 }

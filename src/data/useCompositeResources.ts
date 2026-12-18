@@ -134,7 +134,11 @@ export interface UseCompositeResourcesOptions {
   cache?: ObjectCache<CompositeResourceRow>;
   /** The clock `status` reads, for `Stuck` and `Progressing`. */
   now?: () => number;
-  /** How long a composite may stay not Ready before it is `Stuck`. */
+  /**
+   * How long a composite may stay not Ready before it is `Stuck`; the
+   * plugin's setting inside Headlamp, and ten minutes anywhere else. A change
+   * evaluates every row again.
+   */
   stuckThresholdMs?: number;
 }
 
@@ -256,11 +260,12 @@ export function useCompositeResources({
     };
   }, [cluster, kindsKey, attempt]);
 
+  // A new threshold evaluates every row again, as a new object does: a row's status may move between `Stuck` and `Progressing`.
   const rows = useMemo(() => {
-    const { cache, now, stuckThresholdMs } = latest.current;
+    const { cache, now } = latest.current;
     const at = now();
     return sortRowsWorstFirst([...objects.values()].map((object) => rowOf(object, at, cache, stuckThresholdMs)));
-  }, [objects]);
+  }, [objects, stuckThresholdMs]);
 
   const refresh = useCallback(() => {
     // The next lists rebuild every row, so every status is evaluated again at the new time.
@@ -278,7 +283,13 @@ export function useCompositeResources({
   };
 }
 
-/** The row of one composite resource: its identity, and the status of its own conditions. A row already computed for this version of the object is reused. */
+/**
+ * The row of one composite resource: its identity, and the status of its own
+ * conditions. A row already computed for this version of the object, with
+ * the same stuck threshold, is reused: the threshold is part of the entry's
+ * key, since the same version of an object is `Stuck` under one threshold and
+ * `Progressing` under another.
+ */
 export function rowOf(
   object: K8sObject,
   now: number,
@@ -286,7 +297,8 @@ export function rowOf(
   stuckThresholdMs?: number
 ): CompositeResourceRow {
   const key = keyOf(object);
-  const cached = key === undefined ? undefined : cache.get(key.uid, key.resourceVersion);
+  const version = key === undefined ? undefined : stuckThresholdMs === undefined ? key.resourceVersion : `${key.resourceVersion}|${stuckThresholdMs}`;
+  const cached = key === undefined || version === undefined ? undefined : cache.get(key.uid, version);
   if (cached !== undefined) {
     return cached;
   }
@@ -312,8 +324,8 @@ export function rowOf(
     status: status(node, now, stuckThresholdMs),
     object,
   };
-  if (key !== undefined) {
-    cache.set(key.uid, key.resourceVersion, row);
+  if (key !== undefined && version !== undefined) {
+    cache.set(key.uid, version, row);
   }
   return row;
 }
