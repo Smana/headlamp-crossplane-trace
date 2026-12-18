@@ -751,18 +751,23 @@ describe('the status of an edge', () => {
     const graph = crossplaneMapGraph(snapshotOf(FIXTURES.healthy), wrapperOf(K8S.k8s));
 
     expect(graph.edges).toHaveLength(4);
+    const byTarget = edgeDataByTarget(graph.edges);
     for (const edge of graph.edges) {
       expect(edgeDataOf(edge)).toEqual({
         status: 'ready',
         sourceStatus: 'ready',
         targetStatus: 'ready',
-        nodeStatus: 'Ready',
+        // The composite is Ready; the nine-state status is the worse of it and the child's own.
+        nodeStatus: data(nodeOf(graph.nodes, edge.target)).nodeStatus,
         failing: false,
         color: statusColors.ready.accent,
         strokeWidth: 1.5,
         dashed: false,
       });
     }
+    // The Deployment is Ready in the trace's terms; the other children carry no Ready condition and are Unknown.
+    expect(byTarget[CHILDREN[0]].nodeStatus).toBe('Ready');
+    expect(byTarget[CHILDREN[1]].nodeStatus).toBe('Unknown');
   });
 
   it('takes the worse of the two nodes it connects: failing and red to the failing Deployment, ready to the healthy children', () => {
@@ -779,19 +784,30 @@ describe('the status of an edge', () => {
       strokeWidth: 2.5,
       dashed: false,
     });
-    // The composite is failing through its child; the edge to a healthy child says ready.
-    expect(byTarget[CHILDREN[1]]).toMatchObject({ status: 'ready', sourceStatus: 'failing', targetStatus: 'ready', failing: false });
-    expect(byTarget[CHILDREN[2]]).toMatchObject({ status: 'ready', failing: false });
-    expect(byTarget[CHILDREN[3]]).toMatchObject({ status: 'ready', failing: false });
+    // The edge takes the worse of its two nodes: the composite is failing through its child, so
+    // the edges to the healthy children carry that failure too, while naming the child ready.
+    for (const child of CHILDREN.slice(1)) {
+      expect(byTarget[child]).toMatchObject({
+        status: 'failing',
+        sourceStatus: 'failing',
+        targetStatus: 'ready',
+        failing: true,
+        color: '#dc2626',
+        strokeWidth: 2.5,
+        dashed: false,
+      });
+    }
+    expect(byTarget[CHILDREN[0]].targetStatus).toBe('failing');
   });
 
   it('is missing and dashed to the absent HTTPRoute of the missing-ref fixture, and of one colour to the rest', () => {
     const graph = crossplaneMapGraph(snapshotOf(FIXTURES['missing-ref']), wrapperOf(K8S.k8s));
     const byTarget = edgeDataByTarget(graph.edges);
 
+    // Missing ranks over the composite's own failure, so the edge is missing, dashed, in the missing colour.
     expect(byTarget[CHILDREN[1]]).toMatchObject({
       status: 'missing',
-      sourceStatus: 'missing',
+      sourceStatus: 'failing',
       targetStatus: 'missing',
       nodeStatus: 'Missing',
       failing: true,
@@ -799,7 +815,8 @@ describe('the status of an edge', () => {
       strokeWidth: 2.5,
       dashed: true,
     });
-    expect(byTarget[CHILDREN[0]]).toMatchObject({ status: 'ready', color: statusColors.ready.accent, dashed: false });
+    // The edges to the present children carry the composite's failure, in the failing colour.
+    expect(byTarget[CHILDREN[0]]).toMatchObject({ status: 'failing', color: statusColors.failing.accent, dashed: false });
   });
 
   it('is not readable, in the error colour of a forbidden path, to a reference the user may not list', () => {
@@ -810,15 +827,20 @@ describe('the status of an edge', () => {
 
     expect(edgeDataByTarget(graph.edges)[CHILDREN[0]]).toMatchObject({
       status: 'not-readable',
-      sourceStatus: 'not-readable',
+      sourceStatus: 'failing',
       targetStatus: 'not-readable',
-      nodeStatus: 'Forbidden',
+      // The worse of the composite's nine-state status and the child's Forbidden.
+      nodeStatus: data(nodeOf(graph.nodes, APP)).nodeStatus,
       failing: true,
       color: statusColors['not-readable'].accent,
       strokeWidth: 2.5,
       dashed: true,
     });
-    expect(new Set(graph.edges.map((edge) => edgeDataOf(edge).color)).size).toBe(2);
+    expect(data(nodeOf(graph.nodes, CHILDREN[0])).nodeStatus).toBe('Forbidden');
+    // Each edge is in the colour of its own status: the forbidden path, the failing composite, the absent HTTPRoute.
+    expect(new Set(graph.edges.map((edge) => edgeDataOf(edge).color))).toEqual(
+      new Set([statusColors['not-readable'].accent, statusColors.failing.accent, statusColors.missing.accent])
+    );
   });
 
   it('ranks the statuses missing over not-readable over failing over unknown over ready', () => {
@@ -878,7 +900,12 @@ describe('filterFailingPaths', () => {
 
   it('drops a healthy composite whole, beside one that fails, and keeps the way down to a failure nested under a healthy child', () => {
     // A tree of three levels: the composite, a healthy child and a failing grandchild under it.
-    const node = (id: string, status: string): GraphNode => ({ id, label: id, status: 'success', data: { status } });
+    const node = (id: string, status: string): GraphNode => ({
+      id,
+      label: id,
+      status: 'success',
+      data: { ...data(nodeOf(crossplaneMapGraph(snapshotOf(FIXTURES.healthy)).nodes, APP)), status },
+    });
     const graph = {
       nodes: [node('ok-root', 'ready'), node('ok-child', 'ready'), node('root', 'failing'), node('child', 'ready'), node('leaf', 'missing'), node('stray', 'ready')],
       edges: [
@@ -973,10 +1000,11 @@ describe('the kind icons of the discovered kinds', () => {
 
     expect(discoveredCrossplaneKinds(snapshot)).toEqual([
       { kind: 'App', apiGroup: 'platform.example.io' },
+      // The managed resource kinds follow, in the order of the snapshot's objects.
+      { kind: 'Instance', apiGroup: 'ec2.aws.upbound.io' },
       { kind: 'Bucket', apiGroup: 'bucket.azure.crossplane.io' },
       { kind: 'Composition', apiGroup: 'apiextensions.crossplane.io' },
       { kind: 'Provider', apiGroup: 'pkg.crossplane.io' },
-      { kind: 'Instance', apiGroup: 'ec2.aws.upbound.io' },
     ]);
     expect(isManagedResourceGroup('apps')).toBe(false);
     expect(isManagedResourceGroup('crossplane.io')).toBe(true);

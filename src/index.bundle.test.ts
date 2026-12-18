@@ -15,7 +15,7 @@ import type { Headlamp } from '@kinvolk/headlamp-plugin/lib';
 import packageJson from '../package.json';
 import type { MapSource } from './headlamp-ext.d';
 import type { CrossplaneTracePlugin } from './index';
-import { MAP_SOURCE_ID, MAP_SOURCE_LABEL } from './integrations/map';
+import { FAILING_PATHS_SOURCE_ID, FAILING_PATHS_SOURCE_LABEL, MAP_SOURCE_ID, MAP_SOURCE_LABEL } from './integrations/map';
 import {
   FALLBACK_SIDEBAR_ICON,
   SIDEBAR_ICON,
@@ -157,11 +157,15 @@ function expectRegisteredOnce(headlamp: FakeHeadlamp) {
   expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([headlamp.withAddIcon ? SIDEBAR_ICON : FALLBACK_SIDEBAR_ICON]);
   expect(headlamp.icons).toEqual(headlamp.withAddIcon ? [[SIDEBAR_ICON, SIDEBAR_ICON_DATA]] : []);
   expect(headlamp.routes.map((route) => route.path)).toEqual(['/crossplane', TRACE_ROUTE]);
+  // The complete source, and beside it the opt-in one that draws the failing paths only.
   expect(headlamp.mapSources.map((source) => [source.id, source.label, typeof source.useData])).toEqual([
     [MAP_SOURCE_ID, MAP_SOURCE_LABEL, 'function'],
+    [FAILING_PATHS_SOURCE_ID, FAILING_PATHS_SOURCE_LABEL, 'function'],
   ]);
-  expect(headlamp.mapSources[0]).not.toHaveProperty('name');
-  expect(headlamp.mapSources[0]).not.toHaveProperty('load');
+  for (const source of headlamp.mapSources) {
+    expect(source).not.toHaveProperty('name');
+    expect(source).not.toHaveProperty('load');
+  }
 }
 
 /** The plugin the bundle handed to Headlamp, as the page's `registerPlugin` filed it. */
@@ -278,7 +282,7 @@ describe('dist/main.js', () => {
     expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual([FALLBACK_SIDEBAR_ICON]);
     expect(headlamp.sidebar.map((entry) => entry.icon)).toEqual(['mdi:sitemap-outline']);
     expect(headlamp.routes.map((route) => route.path)).toEqual(['/crossplane', TRACE_ROUTE]);
-    expect(headlamp.mapSources.map((source) => source.id)).toEqual([MAP_SOURCE_ID]);
+    expect(headlamp.mapSources.map((source) => source.id)).toEqual([MAP_SOURCE_ID, FAILING_PATHS_SOURCE_ID]);
   });
 
   describe.each(REACT_SHAPES)('when Headlamp evaluates it as a script and pluginLib.React is %s', (_, react) => {
