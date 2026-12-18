@@ -307,6 +307,20 @@ Omit `--namespace` for a `Cluster` composite.
   `namespace` of the reference for a `Cluster` one. The composed resource may have been deleted,
   or not created yet.
 
+## Compatibility
+
+| Component | Version | Where it comes from |
+| --- | --- | --- |
+| Headlamp | 0.45 or later, in the desktop app, the in-cluster and web builds and Docker Desktop | `artifacthub-pkg.yml`: `headlamp/plugin/version-compat: ">=0.45"` and `headlamp/plugin/distro-compat: app,in-cluster,web,docker-desktop` |
+| Headlamp, tested end to end | 0.45.0 and 0.46.0, with the packaged plugin in the plugins directory | `.github/workflows/e2e.yaml` (the `headlamp` matrix); `e2e/headlamp.sh` accepts the same two versions |
+| Crossplane | v2. The end-to-end suite installs 2.5.0 | `package.json` (`description`: "traces Crossplane v2 composite resources"); `e2e/lib.sh` (`E2E_CROSSPLANE_VERSION=2.5.0`) |
+| Crossplane CLI, for the **Copy CLI** button | v2.5. The copied command is `crossplane resource trace`, which the Crossplane 2.5 CLI provides | `src/xr/trace-helpers.ts` |
+
+The plugin reads whatever Crossplane v2 `CompositeResourceDefinition`s the cluster serves, under
+`apiextensions.crossplane.io/v1`, or `v2` on a cluster that no longer serves `v1`
+(`src/xr/loader.ts`, `XRD_VERSIONS`). The `@kinvolk/headlamp-plugin` version in `package.json`
+(`^0.14.0`) is the build toolchain, not the Headlamp version.
+
 ## Development
 
 Node.js 24 is pinned in `mise.toml`. Run `mise install` to get that exact version, or use any
